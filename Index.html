@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Keonepoko Elementary - Staff Sign-In Portal</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap');
+    body { font-family: 'Inter', sans-serif; }
+    .font-school { font-family: 'Playfair Display', Georgia, serif; }
+    .fade-in { animation: fadeIn 0.25s ease-out; }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body class="bg-stone-100 text-slate-800 min-h-screen flex flex-col">
+
+  <!-- Top Navigation Bar (Keonepoko Maroon & Gold) -->
+  <header class="bg-[#4a0e0e] text-white shadow-lg border-b-4 border-[#c5a474]">
+    <div class="max-w-3xl mx-auto px-4 py-4 flex flex-col items-center justify-center text-center">
+      <h1 class="font-school text-2xl sm:text-3xl font-bold leading-none text-[#d6b685] tracking-tight">Keonepoko Elementary</h1>
+      <div class="flex flex-wrap items-center justify-center gap-2 mt-2">
+        <span class="bg-[#c5a474] text-[#3a0b0b] text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-sm">Where Pueo Take Flight!</span>
+        <span id="liveClock" class="text-xs text-stone-200/90">Loading date &amp; time...</span>
+      </div>
+    </div>
+    <div class="bg-[#5c1111] border-t border-[#c5a474]/30 py-1 px-4 text-center text-[11px] font-medium tracking-wider text-[#f3e5cc]/90 uppercase">
+      Care for Yourself &bull; Care for Others &bull; Care for Our School
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-xl w-full mx-auto px-4 py-6">
+    <!-- Environment Status Badge -->
+    <div id="envBadge" class="mb-4 text-center"></div>
+
+    <!-- Main Card -->
+    <div class="bg-white rounded-2xl shadow-md border border-stone-200 overflow-hidden">
+      <!-- Tabs -->
+      <div class="grid grid-cols-2 border-b border-stone-200 bg-stone-50">
+        <button id="tabSignIn" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white">
+          Daily Sign-In
+        </button>
+        <button id="tabSignOut" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700">
+          Early Sign-Out
+        </button>
+      </div>
+
+      <form id="attendanceForm" class="p-6 space-y-5">
+        <p id="modeDescription" class="text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3">
+          Aloha! Enter your 8-digit Employee ID and initials as your digital signature to record your arrival for today.
+        </p>
+
+        <!-- Employee ID -->
+        <div>
+          <label for="employeeId" class="block text-sm font-semibold text-slate-700 mb-1.5">
+            Employee ID Number (8 digits) <span class="text-rose-600">*</span>
+          </label>
+          <input
+            type="text"
+            id="employeeId"
+            name="employeeId"
+            inputmode="numeric"
+            pattern="[0-9]{8}"
+            maxlength="8"
+            placeholder="00000000"
+            required
+            autocomplete="off"
+            class="w-full px-4 py-3 rounded-xl border border-stone-300 focus:ring-2 focus:ring-[#5c1111] focus:border-[#5c1111] outline-none text-lg font-mono tracking-widest text-center transition"
+          />
+
+          <div id="lookupStatus" class="hidden mt-2 text-sm font-medium rounded-lg px-3 py-2"></div>
+
+          <!-- On-Screen Dial Pad -->
+          <div id="dialPad" class="mt-3 grid grid-cols-3 gap-2 select-none">
+            <button type="button" data-key="1" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">1</button>
+            <button type="button" data-key="2" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">2</button>
+            <button type="button" data-key="3" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">3</button>
+            <button type="button" data-key="4" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">4</button>
+            <button type="button" data-key="5" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">5</button>
+            <button type="button" data-key="6" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">6</button>
+            <button type="button" data-key="7" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">7</button>
+            <button type="button" data-key="8" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">8</button>
+            <button type="button" data-key="9" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">9</button>
+            <button type="button" data-key="clear" class="dial-key py-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-sm font-semibold text-[#8b1e1e] transition">Clear</button>
+            <button type="button" data-key="0" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">0</button>
+            <button type="button" data-key="back" class="dial-key py-3 rounded-xl bg-stone-200 hover:bg-stone-300 text-sm font-semibold text-stone-700 transition">&larr;</button>
+          </div>
+          <p class="mt-2 text-xs text-slate-400 text-center">In Demo Mode, try 8-digit IDs: <span class="font-mono">10010001</span>, <span class="font-mono">10020002</span>, <span class="font-mono">10030003</span></p>
+        </div>
+
+        <!-- Initials & Pueo Logo Row -->
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex-1">
+            <label for="initials" class="block text-sm font-semibold text-slate-700 mb-1.5">
+              Initials (Digital Signature) <span class="text-rose-600">*</span>
+            </label>
+            <input
+              type="text"
+              id="initials"
+              name="initials"
+              maxlength="5"
+              placeholder="e.g., JD"
+              required
+              autocomplete="off"
+              class="w-full px-4 py-3 rounded-xl border border-stone-300 focus:ring-2 focus:ring-[#5c1111] focus:border-[#5c1111] outline-none text-base uppercase tracking-widest transition"
+            />
+            <p class="mt-1 text-xs text-slate-400">By entering your initials, you certify your attendance entry.</p>
+          </div>
+          <div class="w-24 h-24 sm:w-28 sm:h-28 shrink-0 flex items-center justify-center" title="Care for Yourself • Care for Others • Care for Our School">
+            <img
+              src="https://drive.google.com/thumbnail?id=1J5dGsUn20_b1iXdeRy-x-mDkvMTX1OoF&sz=w400"
+              alt="Keonepoko Elementary Pueo Logo"
+              class="w-full h-full object-contain scale-125"
+              style="clip-path: ellipse(30% 41% at 50% 50%);"
+              onerror="this.onerror=null; this.src='https://placehold.co/112x128/ffffff/4a0e0e?text=Pueo+Logo';"
+            />
+          </div>
+        </div>
+
+        <!-- Early Sign-Out Reason -->
+        <div id="reasonWrapper" class="hidden space-y-2 fade-in">
+          <label for="reasonSelect" class="block text-sm font-semibold text-slate-700">
+            Reason for Early Sign-Out <span class="text-rose-600">*</span>
+          </label>
+          <select
+            id="reasonSelect"
+            name="reasonSelect"
+            class="w-full px-4 py-3 rounded-xl border border-stone-300 focus:ring-2 focus:ring-[#c5a474] focus:border-[#c5a474] outline-none text-base bg-white transition"
+          >
+            <option value="">-- Select a reason --</option>
+            <option value="Medical / Dental Appointment">Medical / Dental Appointment</option>
+            <option value="Personal Illness">Personal Illness</option>
+            <option value="Family Emergency">Family Emergency</option>
+            <option value="School-Related Business / Off-Campus">School-Related Business / Off-Campus</option>
+            <option value="Personal Leave">Personal Leave</option>
+            <option value="Other">Other (Please specify)</option>
+          </select>
+
+          <input
+            type="text"
+            id="reasonOther"
+            name="reasonOther"
+            placeholder="Specify your reason..."
+            class="hidden w-full px-4 py-2.5 rounded-xl border border-stone-300 focus:ring-2 focus:ring-[#c5a474] focus:border-[#c5a474] outline-none text-sm transition"
+          />
+        </div>
+
+        <button
+          id="submitBtn"
+          type="submit"
+          class="w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <span id="submitBtnText">Sign In Now</span>
+        </button>
+
+        <div id="feedbackBox" class="hidden rounded-xl p-4 text-sm font-medium fade-in"></div>
+      </form>
+    </div>
+  </main>
+
+  <footer class="bg-[#4a0e0e] text-stone-200/90 text-xs py-5 px-4 border-t-4 border-[#c5a474]">
+    <div class="max-w-xl mx-auto text-center space-y-1">
+      <p class="font-school text-sm font-semibold text-[#d6b685]">Keonepoko Elementary School</p>
+      <p>15-890 Kahakai Blvd, Pahoa, Hawaii 96778 &bull; Phone: (808) 313-4500</p>
+      <p class="text-[11px] text-stone-300/70">Hawai&lsquo;i State Department of Education</p>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const isGAS = typeof google !== 'undefined' && google.script && google.script.run;
+      const demoStaff = {
+        '10010001': 'Maria Santos',
+        '10020002': 'David Chen',
+        '10030003': 'Keoni Patel'
+      };
+
+      let currentMode = 'Sign In';
+
+      const liveClock = document.getElementById('liveClock');
+      const envBadge = document.getElementById('envBadge');
+      const tabSignIn = document.getElementById('tabSignIn');
+      const tabSignOut = document.getElementById('tabSignOut');
+      const modeDescription = document.getElementById('modeDescription');
+      const reasonWrapper = document.getElementById('reasonWrapper');
+      const reasonSelect = document.getElementById('reasonSelect');
+      const reasonOther = document.getElementById('reasonOther');
+      const submitBtn = document.getElementById('submitBtn');
+      const submitBtnText = document.getElementById('submitBtnText');
+      const form = document.getElementById('attendanceForm');
+      const employeeIdInput = document.getElementById('employeeId');
+      const lookupStatus = document.getElementById('lookupStatus');
+      const dialPad = document.getElementById('dialPad');
+      const initialsInput = document.getElementById('initials');
+      const feedbackBox = document.getElementById('feedbackBox');
+
+      if (isGAS) {
+        envBadge.innerHTML = '<span class="inline-flex items-center gap-1.5 text-xs font-medium bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">Connected to Google Sheets</span>';
+      } else {
+        envBadge.innerHTML = '<span class="inline-flex items-center gap-1.5 text-xs font-medium bg-amber-100 text-amber-800 px-3 py-1 rounded-full">Preview / Demo Mode</span>';
+      }
+
+      function triggerLookup() {
+        const val = employeeIdInput.value.replace(/\D/g, '').slice(0, 8);
+        employeeIdInput.value = val;
+
+        if (val.length < 8) {
+          lookupStatus.classList.add('hidden');
+          return;
+        }
+
+        lookupStatus.classList.remove('hidden');
+        lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-slate-100 text-slate-600';
+        lookupStatus.textContent = 'Looking up employee...';
+
+        if (isGAS) {
+          google.script.run
+            .withSuccessHandler((res) => {
+              if (res.found) {
+                lookupStatus.className = 'mt-2 text-sm font-semibold rounded-lg px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
+                lookupStatus.textContent = 'Employee: ' + res.name;
+              } else {
+                lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
+                lookupStatus.textContent = res.message || 'Employee ID not found.';
+              }
+            })
+            .withFailureHandler(() => {
+              lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
+              lookupStatus.textContent = 'Unable to look up ID right now.';
+            })
+            .lookupEmployee(val);
+        } else {
+          setTimeout(() => {
+            const name = demoStaff[val];
+            if (name) {
+              lookupStatus.className = 'mt-2 text-sm font-semibold rounded-lg px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
+              lookupStatus.textContent = 'Employee: ' + name;
+            } else {
+              lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
+              lookupStatus.textContent = 'Demo Mode: ID "' + val + '" not found. Try 10010001, 10020002, or 10030003.';
+            }
+          }, 150);
+        }
+      }
+
+      employeeIdInput.addEventListener('input', triggerLookup);
+
+      dialPad.addEventListener('click', (e) => {
+        const btn = e.target.closest('.dial-key');
+        if (!btn) return;
+        const key = btn.getAttribute('data-key');
+        if (key === 'clear') {
+          employeeIdInput.value = '';
+        } else if (key === 'back') {
+          employeeIdInput.value = employeeIdInput.value.slice(0, -1);
+        } else if (employeeIdInput.value.length < 8) {
+          employeeIdInput.value += key;
+        }
+        triggerLookup();
+      });
+
+      function updateClock() {
+        const now = new Date();
+        liveClock.textContent = now.toLocaleString(undefined, {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit'
+        });
+      }
+      updateClock();
+      setInterval(updateClock, 1000);
+
+      function setMode(mode) {
+        currentMode = mode;
+        feedbackBox.classList.add('hidden');
+        if (mode === 'Sign In') {
+          tabSignIn.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white';
+          tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
+          modeDescription.textContent = 'Aloha! Enter your 8-digit Employee ID and initials as your digital signature to record your arrival for today.';
+          modeDescription.className = 'text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3';
+          reasonWrapper.classList.add('hidden');
+          reasonSelect.required = false;
+          submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
+          submitBtnText.textContent = 'Sign In Now';
+        } else {
+          tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-[#b58b4e] text-[#7c5c2d] bg-white';
+          tabSignIn.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
+          modeDescription.textContent = 'Signing out before your scheduled end time? Enter your ID, initials, and select a reason below.';
+          modeDescription.className = 'text-sm text-[#5c431f] bg-[#fbf3e4] border border-[#dfc598] rounded-xl p-3';
+          reasonWrapper.classList.remove('hidden');
+          reasonSelect.required = true;
+          submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-[#3a0b0b] bg-[#c5a474] hover:bg-[#b5915e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
+          submitBtnText.textContent = 'Submit Early Sign-Out';
+        }
+      }
+
+      tabSignIn.addEventListener('click', () => setMode('Sign In'));
+      tabSignOut.addEventListener('click', () => setMode('Early Sign-Out'));
+
+      reasonSelect.addEventListener('change', () => {
+        if (reasonSelect.value === 'Other') {
+          reasonOther.classList.remove('hidden');
+          reasonOther.required = true;
+        } else {
+          reasonOther.classList.add('hidden');
+          reasonOther.required = false;
+          reasonOther.value = '';
+        }
+      });
+
+      function showFeedback(isSuccess, message) {
+        feedbackBox.classList.remove('hidden');
+        feedbackBox.textContent = message;
+        if (isSuccess) {
+          feedbackBox.className = 'rounded-xl p-4 text-sm font-medium fade-in bg-emerald-50 border border-emerald-200 text-emerald-800';
+        } else {
+          feedbackBox.className = 'rounded-xl p-4 text-sm font-medium fade-in bg-rose-50 border border-rose-200 text-rose-800';
+        }
+      }
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        feedbackBox.classList.add('hidden');
+
+        const employeeId = employeeIdInput.value.trim();
+        const initials = initialsInput.value.trim().toUpperCase();
+        const reason = currentMode === 'Early Sign-Out'
+          ? (reasonSelect.value === 'Other' ? reasonOther.value.trim() : reasonSelect.value)
+          : '';
+
+        if (employeeId.length !== 8 || !initials) {
+          showFeedback(false, 'Please enter your 8-digit Employee ID and initials.');
+          return;
+        }
+        if (currentMode === 'Early Sign-Out' && !reason) {
+          showFeedback(false, 'Please select or specify a reason for signing out early.');
+          return;
+        }
+
+        const payload = { employeeId, initials, action: currentMode, reason };
+
+        submitBtn.disabled = true;
+        submitBtnText.textContent = 'Submitting...';
+
+        if (isGAS) {
+          google.script.run
+            .withSuccessHandler((res) => {
+              submitBtn.disabled = false;
+              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+              showFeedback(res.success, res.message);
+              if (res.success) {
+                form.reset();
+                lookupStatus.classList.add('hidden');
+                reasonOther.classList.add('hidden');
+              }
+            })
+            .withFailureHandler((err) => {
+              submitBtn.disabled = false;
+              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+              showFeedback(false, 'Connection error: ' + err.message);
+            })
+            .recordAttendance(payload);
+        } else {
+          setTimeout(() => {
+            submitBtn.disabled = false;
+            submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+            const name = demoStaff[employeeId];
+            if (!name) {
+              showFeedback(false, 'Demo Mode: Employee ID "' + employeeId + '" not found. Try 10010001, 10020002, or 10030003.');
+              return;
+            }
+            const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+            showFeedback(true, `${currentMode} recorded for ${name} at ${timeStr} (Initials: ${initials}).`);
+            form.reset();
+            lookupStatus.classList.add('hidden');
+            reasonOther.classList.add('hidden');
+          }, 350);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
