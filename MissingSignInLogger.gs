@@ -37,8 +37,20 @@ function addMissingSignInMenu() {
     .addItem('2. Create BCC Gmail Draft for Today', 'createBccDraftForToday')
     .addItem('3. Send Individual Reminder Emails for Today', 'sendIndividualEmailsForToday')
     .addSeparator()
+    .addItem('Setup Recorded Hours Tab', 'setupRecordedHoursTabManual')
     .addItem('Setup Daily Workday Trigger', 'setupWorkdayTrigger')
     .addToUi();
+}
+
+/**
+ * Menu helper so the Office Manager can initialize the Recorded_Hours tab anytime.
+ */
+function setupRecordedHoursTabManual() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (typeof getOrCreateRecordedHoursSheet_ === 'function') {
+    getOrCreateRecordedHoursSheet_(ss);
+  }
+  SpreadsheetApp.getUi().alert('The "Recorded_Hours" tab is ready.');
 }
 
 /**
@@ -68,8 +80,70 @@ function logDailyMissingSignInsManual() {
   const addedCount = recordMissingForDate_(ss, todayStr, true);
 
   SpreadsheetApp.getUi().alert(
-    `Logged ${addedCount} new missing sign-in record(s) for ${todayStr} in "${MISSING_LOG_CONFIG.ARCHIVE_SHEET}".`
+    `Logged ${addedCount} new missing sign-in record(s) for ${todayStr} (Certificated & Classified) in "${MISSING_LOG_CONFIG.ARCHIVE_SHEET}".`
   );
+}
+
+/**
+ * Builds a lookup map from Staff_Directory using header names so column order changes don't break lookups.
+ */
+function buildDirectoryLookup_(dirSheet) {
+  const dirValues = dirSheet.getDataRange().getValues();
+  const directoryMap = new Map();
+  if (dirValues.length === 0) {
+    return { directoryMap: directoryMap, hasEmploymentTypeCol: false };
+  }
+
+  const cols = typeof getStaffDirectoryColumns_ === 'function'
+    ? getStaffDirectoryColumns_(dirValues[0])
+    : (function (headerRow) {
+        const norm = (headerRow || []).map(h =>
+          String(h || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+        );
+        const idx = (name, fb) => (norm.indexOf(name) !== -1 ? norm.indexOf(name) : fb);
+        return {
+          empId: idx('employee_id', 0),
+          fullName: idx('full_name', 1),
+          staffType: idx('staff_type', 2),
+          employmentType: idx('employment_type', -1),
+          email: idx('email', 4),
+          active: idx('active', 5)
+        };
+      })(dirValues[0]);
+
+  const hasEmploymentTypeCol = cols.employmentType !== -1;
+
+  for (let i = 1; i < dirValues.length; i++) {
+    const empId = String(dirValues[i][cols.empId] || '').trim();
+    if (!empId) continue;
+    const email = String(dirValues[i][cols.email] || '').trim();
+    const activeVal = String(dirValues[i][cols.active] || '').trim().toLowerCase();
+    const staffType = String(dirValues[i][cols.staffType] || '').trim();
+    const employmentType = hasEmploymentTypeCol
+      ? String(dirValues[i][cols.employmentType] || '').trim()
+      : '';
+
+    // Keep entry with an email if duplicate IDs exist in Staff_Directory
+    if (!directoryMap.has(empId) || (!directoryMap.get(empId).email && email)) {
+      directoryMap.set(empId, {
+        email: email,
+        isActive: activeVal !== 'no' && activeVal !== 'false',
+        staffType: staffType,
+        employmentType: employmentType
+      });
+    }
+  }
+
+  return { directoryMap: directoryMap, hasEmploymentTypeCol: hasEmploymentTypeCol };
+}
+
+/**
+ * Only Certificated and Classified staff are tracked and emailed for missing sign-ins.
+ */
+function isTrackedForMissingSignIn_(employmentType, hasEmploymentTypeCol) {
+  if (!hasEmploymentTypeCol) return true;
+  const norm = String(employmentType || '').trim().toLowerCase();
+  return norm === 'certificated' || norm === 'classified';
 }
 
 /**
@@ -85,26 +159,7 @@ function recordMissingForDate_(ss, todayStr, isManual) {
   }
 
   const archiveSheet = getOrCreateArchiveSheet_(ss);
-
-  // Build lookup map from Staff_Directory: Employee_ID -> { email, active, staffType }
-  const dirValues = dirSheet.getDataRange().getValues();
-  const directoryMap = new Map();
-  for (let i = 1; i < dirValues.length; i++) {
-    const empId = String(dirValues[i][0]).trim();
-    if (!empId) continue;
-    const email = String(dirValues[i][4] || '').trim();
-    const activeVal = String(dirValues[i][5] || '').trim().toLowerCase();
-    const staffType = String(dirValues[i][2] || '').trim();
-
-    // Keep entry with an email if duplicate IDs exist in Staff_Directory
-    if (!directoryMap.has(empId) || (!directoryMap.get(empId).email && email)) {
-      directoryMap.set(empId, {
-        email: email,
-        isActive: activeVal !== 'no', // Treats "Yes" or blank as active; "No" as inactive
-        staffType: staffType
-      });
-    }
-  }
+  const { directoryMap, hasEmploymentTypeCol } = buildDirectoryLookup_(dirSheet);
 
   // Check existing archive rows for today to prevent duplicates
   const archiveValues = archiveSheet.getDataRange().getValues();
@@ -140,8 +195,9 @@ function recordMissingForDate_(ss, todayStr, isManual) {
     const signedIn = String(dashValues[i][3]).trim().toLowerCase();
     if (signedIn === 'yes') continue;
 
-    const dirInfo = directoryMap.get(empId) || { email: '', isActive: true, staffType: '' };
-    if (!dirInfo.isActive) continue;
+    const dirInfo = directoryMap.get(empId);
+    if (!dirInfo || !dirInfo.isActive) continue;
+    if (!isTrackedForMissingSignIn_(dirInfo.employmentType, hasEmploymentTypeCol)) continue;
 
     const staffType = String(dashValues[i][2] || dirInfo.staffType).trim();
     const leaveSubmitted = String(dashValues[i][4] || 'No').trim();
@@ -182,11 +238,13 @@ function createBccDraftForToday() {
   recordMissingForDate_(ss, todayStr, true);
 
   const archiveSheet = getOrCreateArchiveSheet_(ss);
-  const targets = getTodaysEmailTargets_(archiveSheet, todayStr, tz);
+  const dirSheet = ss.getSheetByName(MISSING_LOG_CONFIG.DIRECTORY_SHEET);
+  const dirLookup = dirSheet ? buildDirectoryLookup_(dirSheet) : null;
+  const targets = getTodaysEmailTargets_(archiveSheet, todayStr, tz, dirLookup);
 
   if (targets.validEmails.length === 0) {
     ui.alert(
-      `No un-emailed staff with valid email addresses found for ${todayStr}.` +
+      `No un-emailed Certificated or Classified staff with valid email addresses found for ${todayStr}.` +
       (targets.missingEmailNames.length > 0
         ? `\n\nMissing email in Staff_Directory for (${targets.missingEmailNames.length}):\n` +
           targets.missingEmailNames.slice(0, 10).join(', ') +
@@ -228,16 +286,18 @@ function sendIndividualEmailsForToday() {
   recordMissingForDate_(ss, todayStr, true);
 
   const archiveSheet = getOrCreateArchiveSheet_(ss);
-  const targets = getTodaysEmailTargets_(archiveSheet, todayStr, tz);
+  const dirSheet = ss.getSheetByName(MISSING_LOG_CONFIG.DIRECTORY_SHEET);
+  const dirLookup = dirSheet ? buildDirectoryLookup_(dirSheet) : null;
+  const targets = getTodaysEmailTargets_(archiveSheet, todayStr, tz, dirLookup);
 
   if (targets.items.length === 0) {
-    ui.alert(`No un-emailed staff with valid email addresses found for ${todayStr}.`);
+    ui.alert(`No un-emailed Certificated or Classified staff with valid email addresses found for ${todayStr}.`);
     return;
   }
 
   const confirm = ui.alert(
     'Confirm Individual Emails',
-    `Send individual reminder emails to ${targets.items.length} staff member(s) for ${todayStr}?`,
+    `Send individual reminder emails to ${targets.items.length} Certificated/Classified staff member(s) for ${todayStr}?`,
     ui.ButtonSet.YES_NO
   );
   if (confirm !== ui.Button.YES) return;
@@ -305,7 +365,7 @@ function getOrCreateArchiveSheet_(ss) {
   return sheet;
 }
 
-function getTodaysEmailTargets_(archiveSheet, todayStr, tz) {
+function getTodaysEmailTargets_(archiveSheet, todayStr, tz, dirLookup) {
   const values = archiveSheet.getDataRange().getValues();
   const validEmails = [];
   const rowNumbers = [];
@@ -316,10 +376,18 @@ function getTodaysEmailTargets_(archiveSheet, todayStr, tz) {
     const rowDate = formatCellDate_(values[i][0], tz);
     if (rowDate !== todayStr) continue;
 
+    const empId = String(values[i][1] || '').trim();
     const fullName = String(values[i][2]).trim();
     const email = String(values[i][4]).trim();
     const leaveSubmitted = String(values[i][5]).trim().toLowerCase();
     const emailStatus = String(values[i][7]).trim().toLowerCase();
+
+    // Verify employment type eligibility from Staff_Directory if available
+    if (dirLookup && empId) {
+      const dirInfo = dirLookup.directoryMap.get(empId);
+      if (!dirInfo || !dirInfo.isActive) continue;
+      if (!isTrackedForMissingSignIn_(dirInfo.employmentType, dirLookup.hasEmploymentTypeCol)) continue;
+    }
 
     // Skip if already emailed/drafted
     if (emailStatus.startsWith('sent') || emailStatus.startsWith('draft')) continue;
@@ -339,8 +407,9 @@ function getTodaysEmailTargets_(archiveSheet, todayStr, tz) {
 }
 
 function formatCellDate_(val, tz) {
-  if (val instanceof Date) {
+  if (val && typeof val.getTime === 'function' && !isNaN(val.getTime())) {
     return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
   }
   return String(val).trim();
 }
+

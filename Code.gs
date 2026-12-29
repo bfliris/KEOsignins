@@ -11,7 +11,7 @@ function doGet() {
 }
 
 /**
- * One-time setup: creates Staff_Directory, Daily_Log, Leave_Forms, and Daily_Dashboard.
+ * One-time setup: creates Staff_Directory, Daily_Log, Leave_Forms, Daily_Dashboard, and Recorded_Hours.
  */
 function setupSpreadsheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -31,6 +31,11 @@ function setupSpreadsheet() {
     .setAllowInvalid(false)
     .build();
 
+  const employmentTypeRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['Certificated', 'Classified', 'Casual'], true)
+    .setAllowInvalid(false)
+    .build();
+
   const paperworkRule = SpreadsheetApp.newDataValidation()
     .requireValueInList(['Yes', 'No', 'Pending'], true)
     .setAllowInvalid(false)
@@ -45,14 +50,24 @@ function setupSpreadsheet() {
   let staffSheet = ss.getSheetByName('Staff_Directory');
   if (!staffSheet) {
     staffSheet = ss.insertSheet('Staff_Directory');
-    staffSheet.appendRow(['Employee_ID', 'Full_Name', 'Staff_Type', 'Department', 'Email', 'Active', 'Notes']);
-    staffSheet.appendRow(['10010001', 'Maria Santos', 'Teacher', 'Grade 3', 'msantos@school.edu', 'Yes', '']);
-    staffSheet.appendRow(['10020002', 'David Chen', 'Educational Assistant', 'SPED', 'dchen@school.edu', 'Yes', '']);
-    staffSheet.appendRow(['10030003', 'Keoni Patel', 'Administration', 'Front Office', 'kpatel@school.edu', 'Yes', '']);
-    staffSheet.getRange('A1:G1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
+    staffSheet.appendRow([
+      'Employee_ID',
+      'Full_Name',
+      'Staff_Type',
+      'Employment_Type',
+      'Department',
+      'Email',
+      'Active',
+      'Notes'
+    ]);
+    staffSheet.appendRow(['10010001', 'Maria Santos', 'Teacher', 'Certificated', 'Grade 3', 'msantos@school.edu', 'Yes', '']);
+    staffSheet.appendRow(['10020002', 'David Chen', 'Educational Assistant', 'Classified', 'SPED', 'dchen@school.edu', 'Yes', '']);
+    staffSheet.appendRow(['10030003', 'Keoni Patel', 'Clerk', 'Casual', 'Front Office', 'kpatel@school.edu', 'Yes', '']);
+    staffSheet.getRange('A1:H1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
     staffSheet.setFrozenRows(1);
     staffSheet.getRange('C2:C200').setDataValidation(staffTypeRule);
-    staffSheet.getRange('F2:F200').setDataValidation(activeRule);
+    staffSheet.getRange('D2:D200').setDataValidation(employmentTypeRule);
+    staffSheet.getRange('G2:G200').setDataValidation(activeRule);
   }
 
   // 2. Daily_Log
@@ -122,10 +137,55 @@ function setupSpreadsheet() {
       .build();
     dashSheet.setConditionalFormatRules([missingRule, pendingRule]);
   }
+
+  // 5. Recorded_Hours (for Classified and Casual daily hours tracking)
+  getOrCreateRecordedHoursSheet_(ss);
 }
 
 /**
- * Looks up an employee's full name and staff type by their 8-digit Employee ID.
+ * Resolves column indices dynamically from Staff_Directory's header row so custom column positions work seamlessly.
+ */
+function getStaffDirectoryColumns_(headerRow) {
+  const normalized = (headerRow || []).map(h =>
+    String(h || '').trim().toLowerCase().replace(/[\s-]+/g, '_')
+  );
+  const findCol = (name, fallback) => {
+    const idx = normalized.indexOf(name);
+    return idx !== -1 ? idx : fallback;
+  };
+  return {
+    empId: findCol('employee_id', 0),
+    fullName: findCol('full_name', 1),
+    staffType: findCol('staff_type', 2),
+    employmentType: findCol('employment_type', -1),
+    department: findCol('department', 3),
+    email: findCol('email', 4),
+    active: findCol('active', 5),
+    notes: findCol('notes', 6)
+  };
+}
+
+/**
+ * Normalizes Employment_Type values to canonical labels ('Certificated', 'Classified', 'Casual', or '').
+ */
+function normalizeEmploymentType_(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'certificated') return 'Certificated';
+  if (val === 'classified') return 'Classified';
+  if (val === 'casual') return 'Casual';
+  return String(raw || '').trim();
+}
+
+/**
+ * Returns true for employment types that track daily hours and can select "End of Shift" (Classified & Casual).
+ */
+function isHourlyTrackedEmploymentType_(employmentType) {
+  const norm = normalizeEmploymentType_(employmentType);
+  return norm === 'Classified' || norm === 'Casual';
+}
+
+/**
+ * Looks up an employee's full name, staff type, and employment type by their 8-digit Employee ID.
  */
 function lookupEmployee(empId) {
   try {
@@ -136,13 +196,27 @@ function lookupEmployee(empId) {
     }
     const targetId = String(empId || '').trim();
     const data = staffSheet.getDataRange().getValues();
+    if (data.length === 0) {
+      return { found: false, message: 'Staff_Directory is empty.' };
+    }
+    const cols = getStaffDirectoryColumns_(data[0]);
+
     for (let i = 1; i < data.length; i++) {
-      const rowId = String(data[i][0]).trim();
-      const rowName = String(data[i][1]).trim();
-      const rowStaffType = String(data[i][2]).trim();
-      const rowActive = String(data[i][5]).trim().toLowerCase();
+      const rowId = String(data[i][cols.empId] || '').trim();
+      const rowName = String(data[i][cols.fullName] || '').trim();
+      const rowStaffType = String(data[i][cols.staffType] || '').trim();
+      const rowEmploymentType = cols.employmentType !== -1
+        ? normalizeEmploymentType_(data[i][cols.employmentType])
+        : '';
+      const rowActive = String(data[i][cols.active] || '').trim().toLowerCase();
+
       if (rowId === targetId && (rowActive === 'yes' || rowActive === 'true' || rowActive === '')) {
-        return { found: true, name: rowName, staffType: rowStaffType };
+        return {
+          found: true,
+          name: rowName,
+          staffType: rowStaffType,
+          employmentType: rowEmploymentType
+        };
       }
     }
     return { found: false, message: 'Employee ID not found.' };
@@ -152,9 +226,11 @@ function lookupEmployee(empId) {
 }
 
 /**
- * Called by Index.html when an employee submits Sign In or Early Sign-Out.
+ * Called by Index.html when an employee submits Sign In or Sign Out.
  */
 function recordAttendance(payload) {
+  const lock = LockService.getScriptLock();
+  lock.tryLock(10000);
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const staffSheet = ss.getSheetByName('Staff_Directory');
@@ -166,27 +242,36 @@ function recordAttendance(payload) {
 
     const empId = String(payload.employeeId || '').trim();
     const initials = String(payload.initials || '').trim().toUpperCase();
-    const action = payload.action === 'Early Sign-Out' ? 'Early Sign-Out' : 'Sign In';
-    const reason = action === 'Early Sign-Out' ? String(payload.reason || '').trim() : '';
+    const isSignOut = payload.action === 'Sign Out' || payload.action === 'Early Sign-Out';
+    const actionMode = isSignOut ? 'Sign Out' : 'Sign In';
+    const signOutType = isSignOut ? String(payload.signOutType || '').trim() : '';
+    const reason = isSignOut && signOutType === 'Leaving Early'
+      ? String(payload.reason || '').trim()
+      : '';
 
     if (!empId || !initials) {
       return { success: false, message: 'Employee ID and initials are required.' };
     }
-    if (action === 'Early Sign-Out' && !reason) {
-      return { success: false, message: 'Please provide a reason for signing out early.' };
-    }
 
     const staffData = staffSheet.getDataRange().getValues();
+    const cols = staffData.length > 0 ? getStaffDirectoryColumns_(staffData[0]) : getStaffDirectoryColumns_([]);
     let matchedName = null;
     let matchedStaffType = '';
+    let matchedEmploymentType = '';
+
     for (let i = 1; i < staffData.length; i++) {
-      const rowId = String(staffData[i][0]).trim();
-      const rowName = String(staffData[i][1]).trim();
-      const rowStaffType = String(staffData[i][2]).trim();
-      const rowActive = String(staffData[i][5]).trim().toLowerCase();
+      const rowId = String(staffData[i][cols.empId] || '').trim();
+      const rowName = String(staffData[i][cols.fullName] || '').trim();
+      const rowStaffType = String(staffData[i][cols.staffType] || '').trim();
+      const rowEmploymentType = cols.employmentType !== -1
+        ? normalizeEmploymentType_(staffData[i][cols.employmentType])
+        : '';
+      const rowActive = String(staffData[i][cols.active] || '').trim().toLowerCase();
+
       if (rowId === empId && (rowActive === 'yes' || rowActive === 'true' || rowActive === '')) {
         matchedName = rowName;
         matchedStaffType = rowStaffType;
+        matchedEmploymentType = rowEmploymentType;
         break;
       }
     }
@@ -195,34 +280,313 @@ function recordAttendance(payload) {
       return { success: false, message: 'Employee ID "' + empId + '" was not found in the active Staff Directory.' };
     }
 
+    const isHourlyStaff = isHourlyTrackedEmploymentType_(matchedEmploymentType);
+
+    if (actionMode === 'Sign Out') {
+      if (signOutType !== 'End of Shift' && signOutType !== 'Leaving Early') {
+        return { success: false, message: 'Please select "End of Shift" or "Leaving Early" to sign out.' };
+      }
+      if (signOutType === 'End of Shift' && !isHourlyStaff) {
+        return { success: false, message: '"End of Shift" is only available for Classified and Casual employees.' };
+      }
+      if (signOutType === 'Leaving Early' && !reason) {
+        return { success: false, message: 'Please provide a reason for leaving early.' };
+      }
+    }
+
     const now = new Date();
     const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
     const dateStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
     const timeStr = Utilities.formatDate(now, tz, 'h:mm:ss a');
 
-    if (action === 'Sign In') {
-      const logData = logSheet.getDataRange().getValues();
-      for (let j = 1; j < logData.length; j++) {
-        const rawDate = logData[j][1];
-        if (!rawDate) continue;
-        const logDate = rawDate instanceof Date
-          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
-          : String(rawDate).trim();
-        const logId = String(logData[j][3]).trim();
-        const logAction = String(logData[j][6]).trim();
-        if (logDate === dateStr && logId === empId && logAction === 'Sign In') {
-          return { success: false, message: matchedName + ', you have already signed in today.' };
+    // Scan today's Daily_Log entries for this employee
+    const logData = logSheet.getDataRange().getValues();
+    let existingSignInRow = null;
+    let hasSignedOutToday = false;
+
+    for (let j = 1; j < logData.length; j++) {
+      const rawDate = logData[j][1];
+      if (!rawDate) continue;
+      const logDate = isValidDate_(rawDate)
+        ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
+        : String(rawDate).trim();
+      const logId = String(logData[j][3] || '').trim();
+      const logAction = String(logData[j][6] || '').trim();
+
+      if (logDate === dateStr && logId === empId) {
+        if (logAction === 'Sign In' && !existingSignInRow) {
+          existingSignInRow = logData[j];
+        } else if (
+          logAction === 'Sign Out' ||
+          logAction === 'Early Sign-Out' ||
+          logAction.indexOf('Sign Out') === 0
+        ) {
+          hasSignedOutToday = true;
         }
       }
     }
 
-    logSheet.appendRow([now, dateStr, timeStr, empId, matchedName, matchedStaffType, action, initials, reason, '']);
+    if (actionMode === 'Sign In') {
+      if (existingSignInRow) {
+        return { success: false, message: matchedName + ', you have already signed in today.' };
+      }
+
+      logSheet.appendRow([now, dateStr, timeStr, empId, matchedName, matchedStaffType, 'Sign In', initials, '', '']);
+
+      if (isHourlyStaff) {
+        upsertRecordedHoursOnSignIn_(ss, {
+          dateStr: dateStr,
+          empId: empId,
+          fullName: matchedName,
+          employmentType: matchedEmploymentType,
+          staffType: matchedStaffType,
+          signInTimeStr: timeStr
+        });
+      }
+
+      return {
+        success: true,
+        message: 'Sign In recorded for ' + matchedName + ' at ' + timeStr + ' (Initials: ' + initials + ').'
+      };
+    }
+
+    // Sign Out handling: require a recorded Sign In earlier today
+    if (!existingSignInRow) {
+      return {
+        success: false,
+        message: matchedName + ', no sign-in record was found for you today. Sign-out could not be recorded — please notify the front office staff of your missed sign-in.'
+      };
+    }
+
+    if (hasSignedOutToday) {
+      return {
+        success: false,
+        message: matchedName + ', you have already signed out today. Please notify the front office staff if your record needs an adjustment.'
+      };
+    }
+
+    const logActionLabel = 'Sign Out - ' + signOutType;
+    logSheet.appendRow([now, dateStr, timeStr, empId, matchedName, matchedStaffType, logActionLabel, initials, reason, '']);
+
+    let hoursSummary = null;
+    if (isHourlyStaff) {
+      const signInDate = parseSignInDateTime_(existingSignInRow[0], dateStr, existingSignInRow[2], tz);
+      const signInTimeFormatted = formatLogTimeDisplay_(existingSignInRow[2], signInDate, tz);
+      const calc = calculateHoursWorked_(signInDate, now);
+
+      upsertRecordedHoursOnSignOut_(ss, tz, {
+        dateStr: dateStr,
+        empId: empId,
+        fullName: matchedName,
+        employmentType: matchedEmploymentType,
+        staffType: matchedStaffType,
+        signInTimeStr: signInTimeFormatted,
+        signOutTimeStr: timeStr,
+        signOutType: signOutType,
+        decimalHours: calc.decimalHours,
+        durationText: calc.durationText,
+        notes: reason
+      });
+
+      hoursSummary = {
+        employmentType: matchedEmploymentType,
+        signInTime: signInTimeFormatted,
+        signOutTime: timeStr,
+        signOutType: signOutType,
+        decimalHours: calc.decimalHours,
+        decimalFormatted: calc.decimalHours.toFixed(2),
+        durationText: calc.durationText
+      };
+    }
 
     return {
       success: true,
-      message: action + ' recorded for ' + matchedName + ' at ' + timeStr + ' (Initials: ' + initials + ').'
+      message: 'Sign Out (' + signOutType + ') recorded for ' + matchedName + ' at ' + timeStr + ' (Initials: ' + initials + ').',
+      hoursSummary: hoursSummary
     };
   } catch (err) {
     return { success: false, message: 'Server error: ' + err.message };
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
   }
 }
+
+/**
+ * Checks whether a value is a valid Date object (safe across Apps Script V8 realms).
+ */
+function isValidDate_(val) {
+  return Boolean(val && typeof val.getTime === 'function' && !isNaN(val.getTime()));
+}
+
+/**
+ * Gets or creates the Recorded_Hours tab for Classified and Casual staff.
+ */
+function getOrCreateRecordedHoursSheet_(ss) {
+  const sheetName = 'Recorded_Hours';
+  let sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    sheet = ss.insertSheet(sheetName);
+    const headers = [
+      'Date',
+      'Employee_ID',
+      'Full_Name',
+      'Employment_Type',
+      'Staff_Type',
+      'Sign_In_Time',
+      'Sign_Out_Time',
+      'Sign_Out_Type',
+      'Hours_Worked',
+      'Duration',
+      'Notes'
+    ];
+    sheet.getRange(1, 1, 1, headers.length)
+      .setValues([headers])
+      .setFontWeight('bold')
+      .setBackground('#4a0e0e')
+      .setFontColor('#f3e5cc');
+    sheet.setFrozenRows(1);
+    sheet.getRange('I2:I1000').setNumberFormat('0.00');
+  }
+  return sheet;
+}
+
+/**
+ * Records an initial daily row in Recorded_Hours when a Classified or Casual employee signs in.
+ */
+function upsertRecordedHoursOnSignIn_(ss, entry) {
+  const sheet = getOrCreateRecordedHoursSheet_(ss);
+  const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
+  const data = sheet.getDataRange().getValues();
+
+  for (let i = 1; i < data.length; i++) {
+    const rowDate = isValidDate_(data[i][0])
+      ? Utilities.formatDate(data[i][0], tz, 'yyyy-MM-dd')
+      : String(data[i][0] || '').trim();
+    const rowEmpId = String(data[i][1] || '').trim();
+    if (rowDate === entry.dateStr && rowEmpId === entry.empId) {
+      sheet.getRange(i + 1, 6).setValue(entry.signInTimeStr);
+      return;
+    }
+  }
+
+  sheet.appendRow([
+    entry.dateStr,
+    entry.empId,
+    entry.fullName,
+    entry.employmentType,
+    entry.staffType,
+    entry.signInTimeStr,
+    '',
+    '',
+    '',
+    '',
+    ''
+  ]);
+}
+
+/**
+ * Updates (or appends if Sign-In was manually added to Daily_Log) today's Recorded_Hours row on Sign Out.
+ */
+function upsertRecordedHoursOnSignOut_(ss, tz, entry) {
+  const sheet = getOrCreateRecordedHoursSheet_(ss);
+  const data = sheet.getDataRange().getValues();
+
+  for (let i = 1; i < data.length; i++) {
+    const rowDate = isValidDate_(data[i][0])
+      ? Utilities.formatDate(data[i][0], tz, 'yyyy-MM-dd')
+      : String(data[i][0] || '').trim();
+    const rowEmpId = String(data[i][1] || '').trim();
+    if (rowDate === entry.dateStr && rowEmpId === entry.empId) {
+      if (!String(data[i][5] || '').trim()) {
+        sheet.getRange(i + 1, 6).setValue(entry.signInTimeStr);
+      }
+      sheet.getRange(i + 1, 7, 1, 5).setValues([[
+        entry.signOutTimeStr,
+        entry.signOutType,
+        entry.decimalHours,
+        entry.durationText,
+        entry.notes || String(data[i][10] || '')
+      ]]);
+      sheet.getRange(i + 1, 9).setNumberFormat('0.00');
+      return;
+    }
+  }
+
+  sheet.appendRow([
+    entry.dateStr,
+    entry.empId,
+    entry.fullName,
+    entry.employmentType,
+    entry.staffType,
+    entry.signInTimeStr,
+    entry.signOutTimeStr,
+    entry.signOutType,
+    entry.decimalHours,
+    entry.durationText,
+    entry.notes || ''
+  ]);
+  sheet.getRange(sheet.getLastRow(), 9).setNumberFormat('0.00');
+}
+
+/**
+ * Parses the Sign-In Date/Time from Daily_Log (handling Date timestamps as well as manual office time strings).
+ */
+function parseSignInDateTime_(rawTimestamp, dateStr, rawTimeVal, tz) {
+  if (isValidDate_(rawTimestamp)) {
+    const tsDateStr = Utilities.formatDate(rawTimestamp, tz, 'yyyy-MM-dd');
+    if (tsDateStr === dateStr) {
+      return rawTimestamp;
+    }
+  }
+
+  // Fallback for manually entered Daily_Log rows where Timestamp was omitted or date-only
+  if (isValidDate_(rawTimeVal)) {
+    const timePart = Utilities.formatDate(rawTimeVal, tz, 'HH:mm:ss');
+    const parsed = Utilities.parseDate(dateStr + ' ' + timePart, tz, 'yyyy-MM-dd HH:mm:ss');
+    if (parsed) return parsed;
+  }
+
+  const timeText = String(rawTimeVal || '').trim();
+  const match = timeText.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+  if (match) {
+    let hours = parseInt(match[1], 10);
+    const mins = parseInt(match[2], 10);
+    const secs = match[3] ? parseInt(match[3], 10) : 0;
+    const meridiem = (match[4] || '').toUpperCase();
+    if (meridiem === 'PM' && hours < 12) hours += 12;
+    if (meridiem === 'AM' && hours === 12) hours = 0;
+    const pad = n => (n < 10 ? '0' + n : String(n));
+    const parsed = Utilities.parseDate(
+      dateStr + ' ' + pad(hours) + ':' + pad(mins) + ':' + pad(secs),
+      tz,
+      'yyyy-MM-dd HH:mm:ss'
+    );
+    if (parsed) return parsed;
+  }
+
+  return isValidDate_(rawTimestamp) ? rawTimestamp : new Date();
+}
+
+function formatLogTimeDisplay_(rawTimeVal, fallbackDate, tz) {
+  if (isValidDate_(rawTimeVal)) {
+    return Utilities.formatDate(rawTimeVal, tz, 'h:mm:ss a');
+  }
+  const str = String(rawTimeVal || '').trim();
+  if (str) return str;
+  return Utilities.formatDate(fallbackDate, tz, 'h:mm:ss a');
+}
+
+function calculateHoursWorked_(signInDate, signOutDate) {
+  const diffMs = Math.max(0, signOutDate.getTime() - signInDate.getTime());
+  const decimalHours = Number((diffMs / 3600000).toFixed(2));
+  const totalMins = Math.round(diffMs / 60000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  const durationText =
+    hrs + (hrs === 1 ? ' hr ' : ' hrs ') +
+    mins + (mins === 1 ? ' min' : ' mins');
+  return { decimalHours: decimalHours, durationText: durationText };
+}
+

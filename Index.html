@@ -44,7 +44,7 @@
           Daily Sign-In
         </button>
         <button id="tabSignOut" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700">
-          Early Sign-Out
+          Sign Out
         </button>
       </div>
 
@@ -88,7 +88,9 @@
             <button type="button" data-key="0" class="dial-key py-3 rounded-xl bg-stone-100 hover:bg-stone-200 active:bg-[#f2e4ce] text-lg font-semibold text-[#4a0e0e] transition">0</button>
             <button type="button" data-key="back" class="dial-key py-3 rounded-xl bg-stone-200 hover:bg-stone-300 text-sm font-semibold text-stone-700 transition">&larr;</button>
           </div>
-          <p class="mt-2 text-xs text-slate-400 text-center">In Demo Mode, try 8-digit IDs: <span class="font-mono">10010001</span>, <span class="font-mono">10020002</span>, <span class="font-mono">10030003</span></p>
+          <p class="mt-2 text-xs text-slate-400 text-center">
+            In Demo Mode, try IDs: <span class="font-mono">10010001</span> (Certificated), <span class="font-mono">10020002</span> (Classified), <span class="font-mono">10030003</span> (Casual)
+          </p>
         </div>
 
         <!-- Initials & Pueo Logo Row -->
@@ -120,10 +122,37 @@
           </div>
         </div>
 
-        <!-- Early Sign-Out Reason -->
+        <!-- Sign-Out Options (revealed after valid Employee ID lookup in Sign Out mode) -->
+        <div id="signOutOptionsWrapper" class="hidden space-y-2 fade-in">
+          <label class="block text-sm font-semibold text-slate-700">
+            Sign-Out Type <span class="text-rose-600">*</span>
+          </label>
+          <div id="signOutOptionsGrid" class="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              id="optEndOfShift"
+              data-signout-type="End of Shift"
+              aria-pressed="false"
+              class="signout-opt-btn py-3 px-4 rounded-xl border-2 border-stone-200 bg-stone-50 text-sm font-semibold text-slate-700 hover:border-[#c5a474] transition text-center"
+            >
+              End of Shift
+            </button>
+            <button
+              type="button"
+              id="optLeavingEarly"
+              data-signout-type="Leaving Early"
+              aria-pressed="false"
+              class="signout-opt-btn py-3 px-4 rounded-xl border-2 border-stone-200 bg-stone-50 text-sm font-semibold text-slate-700 hover:border-[#c5a474] transition text-center"
+            >
+              Leaving Early
+            </button>
+          </div>
+        </div>
+
+        <!-- Leaving Early Reason -->
         <div id="reasonWrapper" class="hidden space-y-2 fade-in">
           <label for="reasonSelect" class="block text-sm font-semibold text-slate-700">
-            Reason for Early Sign-Out <span class="text-rose-600">*</span>
+            Reason for Leaving Early <span class="text-rose-600">*</span>
           </label>
           <select
             id="reasonSelect"
@@ -173,18 +202,26 @@
     (function () {
       const isGAS = typeof google !== 'undefined' && google.script && google.script.run;
       const demoStaff = {
-        '10010001': 'Maria Santos',
-        '10020002': 'David Chen',
-        '10030003': 'Keoni Patel'
+        '10010001': { name: 'Maria Santos', staffType: 'Teacher', employmentType: 'Certificated' },
+        '10020002': { name: 'David Chen', staffType: 'Educational Assistant', employmentType: 'Classified' },
+        '10030003': { name: 'Keoni Patel', staffType: 'Clerk', employmentType: 'Casual' }
       };
+      const demoAttendanceToday = {};
 
       let currentMode = 'Sign In';
+      let lookedUpEmployee = null; // { id, name, staffType, employmentType }
+      let selectedSignOutType = ''; // 'End of Shift' | 'Leaving Early' | ''
+      let lastLookupId = '';
 
       const liveClock = document.getElementById('liveClock');
       const envBadge = document.getElementById('envBadge');
       const tabSignIn = document.getElementById('tabSignIn');
       const tabSignOut = document.getElementById('tabSignOut');
       const modeDescription = document.getElementById('modeDescription');
+      const signOutOptionsWrapper = document.getElementById('signOutOptionsWrapper');
+      const signOutOptionsGrid = document.getElementById('signOutOptionsGrid');
+      const optEndOfShift = document.getElementById('optEndOfShift');
+      const optLeavingEarly = document.getElementById('optLeavingEarly');
       const reasonWrapper = document.getElementById('reasonWrapper');
       const reasonSelect = document.getElementById('reasonSelect');
       const reasonOther = document.getElementById('reasonOther');
@@ -203,14 +240,120 @@
         envBadge.innerHTML = '<span class="inline-flex items-center gap-1.5 text-xs font-medium bg-amber-100 text-amber-800 px-3 py-1 rounded-full">Preview / Demo Mode</span>';
       }
 
+      function normalizeEmploymentType(raw) {
+        const val = String(raw || '').trim().toLowerCase();
+        if (val === 'certificated') return 'Certificated';
+        if (val === 'classified') return 'Classified';
+        if (val === 'casual') return 'Casual';
+        return String(raw || '').trim();
+      }
+
+      function canUseEndOfShift(empType) {
+        const norm = normalizeEmploymentType(empType);
+        return norm === 'Classified' || norm === 'Casual';
+      }
+
+      function selectSignOutType(type) {
+        selectedSignOutType = type;
+
+        const activeCls = 'signout-opt-btn py-3 px-4 rounded-xl border-2 border-[#5c1111] bg-[#fdf6ec] text-sm font-bold text-[#4a0e0e] shadow-sm transition text-center';
+        const inactiveCls = 'signout-opt-btn py-3 px-4 rounded-xl border-2 border-stone-200 bg-stone-50 text-sm font-semibold text-slate-700 hover:border-[#c5a474] transition text-center';
+
+        const isEnd = type === 'End of Shift';
+        const isEarly = type === 'Leaving Early';
+
+        optEndOfShift.className = (optEndOfShift.classList.contains('hidden') ? 'hidden ' : '') + (isEnd ? activeCls : inactiveCls);
+        optEndOfShift.setAttribute('aria-pressed', isEnd ? 'true' : 'false');
+
+        optLeavingEarly.className = isEarly ? activeCls : inactiveCls;
+        optLeavingEarly.setAttribute('aria-pressed', isEarly ? 'true' : 'false');
+
+        if (currentMode === 'Sign Out' && isEarly) {
+          reasonWrapper.classList.remove('hidden');
+          reasonSelect.required = true;
+        } else {
+          reasonWrapper.classList.add('hidden');
+          reasonSelect.required = false;
+          reasonSelect.value = '';
+          reasonOther.classList.add('hidden');
+          reasonOther.required = false;
+          reasonOther.value = '';
+        }
+      }
+
+      function updateSignOutControls() {
+        if (currentMode !== 'Sign Out' || !lookedUpEmployee || lookedUpEmployee.id !== employeeIdInput.value) {
+          signOutOptionsWrapper.classList.add('hidden');
+          reasonWrapper.classList.add('hidden');
+          reasonSelect.required = false;
+          reasonOther.required = false;
+          return;
+        }
+
+        signOutOptionsWrapper.classList.remove('hidden');
+        const eligibleForEndShift = canUseEndOfShift(lookedUpEmployee.employmentType);
+
+        if (eligibleForEndShift) {
+          optEndOfShift.classList.remove('hidden');
+          signOutOptionsGrid.className = 'grid grid-cols-2 gap-3';
+          selectSignOutType(selectedSignOutType);
+        } else {
+          optEndOfShift.classList.add('hidden');
+          signOutOptionsGrid.className = 'grid grid-cols-1 gap-3';
+          selectSignOutType('Leaving Early');
+        }
+      }
+
+      optEndOfShift.addEventListener('click', () => selectSignOutType('End of Shift'));
+      optLeavingEarly.addEventListener('click', () => selectSignOutType('Leaving Early'));
+
+      function handleLookupSuccess(val, emp) {
+        if (employeeIdInput.value !== val) return;
+        const empType = normalizeEmploymentType(emp.employmentType);
+        lookedUpEmployee = {
+          id: val,
+          name: emp.name,
+          staffType: emp.staffType || '',
+          employmentType: empType
+        };
+        selectedSignOutType = '';
+        lookupStatus.className = 'mt-2 text-sm font-semibold rounded-lg px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
+        lookupStatus.textContent = empType
+          ? 'Employee: ' + emp.name + ' (' + empType + ')'
+          : 'Employee: ' + emp.name;
+        updateSignOutControls();
+      }
+
+      function handleLookupNotFound(val, message) {
+        if (employeeIdInput.value !== val) return;
+        lookedUpEmployee = null;
+        selectedSignOutType = '';
+        lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
+        lookupStatus.textContent = message || 'Employee ID not found.';
+        updateSignOutControls();
+      }
+
       function triggerLookup() {
         const val = employeeIdInput.value.replace(/\D/g, '').slice(0, 8);
         employeeIdInput.value = val;
 
+        if (val !== lastLookupId) {
+          lookedUpEmployee = null;
+          selectedSignOutType = '';
+          updateSignOutControls();
+        }
+
         if (val.length < 8) {
+          lastLookupId = '';
           lookupStatus.classList.add('hidden');
           return;
         }
+
+        if (val === lastLookupId && lookedUpEmployee && lookedUpEmployee.id === val) {
+          updateSignOutControls();
+          return;
+        }
+        lastLookupId = val;
 
         lookupStatus.classList.remove('hidden');
         lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-slate-100 text-slate-600';
@@ -219,28 +362,23 @@
         if (isGAS) {
           google.script.run
             .withSuccessHandler((res) => {
-              if (res.found) {
-                lookupStatus.className = 'mt-2 text-sm font-semibold rounded-lg px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
-                lookupStatus.textContent = 'Employee: ' + res.name;
+              if (res && res.found) {
+                handleLookupSuccess(val, res);
               } else {
-                lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
-                lookupStatus.textContent = res.message || 'Employee ID not found.';
+                handleLookupNotFound(val, (res && res.message) || 'Employee ID not found.');
               }
             })
             .withFailureHandler(() => {
-              lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
-              lookupStatus.textContent = 'Unable to look up ID right now.';
+              handleLookupNotFound(val, 'Unable to look up ID right now.');
             })
             .lookupEmployee(val);
         } else {
           setTimeout(() => {
-            const name = demoStaff[val];
-            if (name) {
-              lookupStatus.className = 'mt-2 text-sm font-semibold rounded-lg px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800';
-              lookupStatus.textContent = 'Employee: ' + name;
+            const staff = demoStaff[val];
+            if (staff) {
+              handleLookupSuccess(val, staff);
             } else {
-              lookupStatus.className = 'mt-2 text-sm font-medium rounded-lg px-3 py-2 bg-rose-50 border border-rose-200 text-rose-700';
-              lookupStatus.textContent = 'Demo Mode: ID "' + val + '" not found. Try 10010001, 10020002, or 10030003.';
+              handleLookupNotFound(val, 'Demo Mode: ID "' + val + '" not found. Try 10010001, 10020002, or 10030003.');
             }
           }, 150);
         }
@@ -285,24 +423,21 @@
           tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
           modeDescription.textContent = 'Aloha! Enter your 8-digit Employee ID and initials as your digital signature to record your arrival for today.';
           modeDescription.className = 'text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3';
-          reasonWrapper.classList.add('hidden');
-          reasonSelect.required = false;
           submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
           submitBtnText.textContent = 'Sign In Now';
         } else {
           tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-[#b58b4e] text-[#7c5c2d] bg-white';
           tabSignIn.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
-          modeDescription.textContent = 'Signing out before your scheduled end time? Enter your ID, initials, and select a reason below.';
+          modeDescription.textContent = 'Enter your 8-digit Employee ID and initials to sign out. Select your sign-out option once your ID is verified.';
           modeDescription.className = 'text-sm text-[#5c431f] bg-[#fbf3e4] border border-[#dfc598] rounded-xl p-3';
-          reasonWrapper.classList.remove('hidden');
-          reasonSelect.required = true;
           submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-[#3a0b0b] bg-[#c5a474] hover:bg-[#b5915e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
-          submitBtnText.textContent = 'Submit Early Sign-Out';
+          submitBtnText.textContent = 'Sign Out Now';
         }
+        updateSignOutControls();
       }
 
       tabSignIn.addEventListener('click', () => setMode('Sign In'));
-      tabSignOut.addEventListener('click', () => setMode('Early Sign-Out'));
+      tabSignOut.addEventListener('click', () => setMode('Sign Out'));
 
       reasonSelect.addEventListener('change', () => {
         if (reasonSelect.value === 'Other') {
@@ -315,14 +450,64 @@
         }
       });
 
-      function showFeedback(isSuccess, message) {
+      function showFeedback(isSuccess, message, hoursSummary) {
         feedbackBox.classList.remove('hidden');
-        feedbackBox.textContent = message;
+        feedbackBox.textContent = '';
+
         if (isSuccess) {
-          feedbackBox.className = 'rounded-xl p-4 text-sm font-medium fade-in bg-emerald-50 border border-emerald-200 text-emerald-800';
+          feedbackBox.className = 'rounded-xl p-4 text-sm font-medium fade-in bg-emerald-50 border border-emerald-200 text-emerald-800 space-y-3';
         } else {
           feedbackBox.className = 'rounded-xl p-4 text-sm font-medium fade-in bg-rose-50 border border-rose-200 text-rose-800';
         }
+
+        const msgEl = document.createElement('p');
+        msgEl.textContent = message;
+        feedbackBox.appendChild(msgEl);
+
+        if (isSuccess && hoursSummary) {
+          const card = document.createElement('div');
+          card.className = 'rounded-lg bg-white border border-emerald-200 p-3 text-slate-800 shadow-xs space-y-1';
+
+          const label = document.createElement('div');
+          label.className = 'text-xs font-bold uppercase tracking-wider text-[#5c1111]';
+          label.textContent = 'Today\'s Recorded Hours (' + hoursSummary.employmentType + ')';
+
+          const total = document.createElement('div');
+          total.className = 'text-lg font-bold text-slate-900';
+          total.textContent = hoursSummary.durationText + ' (' + hoursSummary.decimalFormatted + ' hrs)';
+
+          const times = document.createElement('div');
+          times.className = 'text-xs text-slate-500';
+          times.textContent = 'Sign In: ' + hoursSummary.signInTime + '  •  Sign Out: ' + hoursSummary.signOutTime;
+
+          card.appendChild(label);
+          card.appendChild(total);
+          card.appendChild(times);
+          feedbackBox.appendChild(card);
+        }
+      }
+
+      function resetFormAfterSuccess() {
+        form.reset();
+        lookedUpEmployee = null;
+        selectedSignOutType = '';
+        lastLookupId = '';
+        lookupStatus.classList.add('hidden');
+        reasonOther.classList.add('hidden');
+        reasonOther.required = false;
+        updateSignOutControls();
+      }
+
+      function calculateDemoHours(signInDate, signOutDate) {
+        const diffMs = Math.max(0, signOutDate.getTime() - signInDate.getTime());
+        const decimalHours = Number((diffMs / 3600000).toFixed(2));
+        const totalMins = Math.round(diffMs / 60000);
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        const durationText =
+          hrs + (hrs === 1 ? ' hr ' : ' hrs ') +
+          mins + (mins === 1 ? ' min' : ' mins');
+        return { decimalHours, decimalFormatted: decimalHours.toFixed(2), durationText };
       }
 
       form.addEventListener('submit', (e) => {
@@ -331,20 +516,35 @@
 
         const employeeId = employeeIdInput.value.trim();
         const initials = initialsInput.value.trim().toUpperCase();
-        const reason = currentMode === 'Early Sign-Out'
-          ? (reasonSelect.value === 'Other' ? reasonOther.value.trim() : reasonSelect.value)
-          : '';
 
         if (employeeId.length !== 8 || !initials) {
           showFeedback(false, 'Please enter your 8-digit Employee ID and initials.');
           return;
         }
-        if (currentMode === 'Early Sign-Out' && !reason) {
-          showFeedback(false, 'Please select or specify a reason for signing out early.');
-          return;
+
+        let signOutType = '';
+        let reason = '';
+
+        if (currentMode === 'Sign Out') {
+          if (!lookedUpEmployee || lookedUpEmployee.id !== employeeId) {
+            showFeedback(false, 'Please enter a valid 8-digit Employee ID first.');
+            return;
+          }
+          if (!selectedSignOutType) {
+            showFeedback(false, 'Please select "End of Shift" or "Leaving Early".');
+            return;
+          }
+          signOutType = selectedSignOutType;
+          if (signOutType === 'Leaving Early') {
+            reason = reasonSelect.value === 'Other' ? reasonOther.value.trim() : reasonSelect.value;
+            if (!reason) {
+              showFeedback(false, 'Please select or specify a reason for leaving early.');
+              return;
+            }
+          }
         }
 
-        const payload = { employeeId, initials, action: currentMode, reason };
+        const payload = { employeeId, initials, action: currentMode, signOutType, reason };
 
         submitBtn.disabled = true;
         submitBtnText.textContent = 'Submitting...';
@@ -353,38 +553,89 @@
           google.script.run
             .withSuccessHandler((res) => {
               submitBtn.disabled = false;
-              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
-              showFeedback(res.success, res.message);
+              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Sign Out Now';
+              showFeedback(res.success, res.message, res.hoursSummary);
               if (res.success) {
-                form.reset();
-                lookupStatus.classList.add('hidden');
-                reasonOther.classList.add('hidden');
+                resetFormAfterSuccess();
               }
             })
             .withFailureHandler((err) => {
               submitBtn.disabled = false;
-              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Sign Out Now';
               showFeedback(false, 'Connection error: ' + err.message);
             })
             .recordAttendance(payload);
         } else {
           setTimeout(() => {
             submitBtn.disabled = false;
-            submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
-            const name = demoStaff[employeeId];
-            if (!name) {
+            submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Sign Out Now';
+            const staff = demoStaff[employeeId];
+            if (!staff) {
               showFeedback(false, 'Demo Mode: Employee ID "' + employeeId + '" not found. Try 10010001, 10020002, or 10030003.');
               return;
             }
-            const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-            showFeedback(true, `${currentMode} recorded for ${name} at ${timeStr} (Initials: ${initials}).`);
-            form.reset();
-            lookupStatus.classList.add('hidden');
-            reasonOther.classList.add('hidden');
-          }, 350);
+
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+            const record = demoAttendanceToday[employeeId];
+
+            if (currentMode === 'Sign In') {
+              if (record && record.signInDate) {
+                showFeedback(false, staff.name + ', you have already signed in today.');
+                return;
+              }
+              demoAttendanceToday[employeeId] = {
+                signInDate: now,
+                signInTimeStr: timeStr,
+                signedOut: false
+              };
+              showFeedback(true, `Sign In recorded for ${staff.name} at ${timeStr} (Initials: ${initials}).`);
+              resetFormAfterSuccess();
+              return;
+            }
+
+            // Demo Sign Out
+            if (!record || !record.signInDate) {
+              showFeedback(
+                false,
+                `${staff.name}, no sign-in record was found for you today. Sign-out could not be recorded — please notify the front office staff of your missed sign-in.`
+              );
+              return;
+            }
+            if (record.signedOut) {
+              showFeedback(
+                false,
+                `${staff.name}, you have already signed out today. Please notify the front office staff if your record needs an adjustment.`
+              );
+              return;
+            }
+
+            record.signedOut = true;
+            let hoursSummary = null;
+            if (canUseEndOfShift(staff.employmentType)) {
+              const calc = calculateDemoHours(record.signInDate, now);
+              hoursSummary = {
+                employmentType: staff.employmentType,
+                signInTime: record.signInTimeStr,
+                signOutTime: timeStr,
+                signOutType: signOutType,
+                decimalHours: calc.decimalHours,
+                decimalFormatted: calc.decimalFormatted,
+                durationText: calc.durationText
+              };
+            }
+
+            showFeedback(
+              true,
+              `Sign Out (${signOutType}) recorded for ${staff.name} at ${timeStr} (Initials: ${initials}).`,
+              hoursSummary
+            );
+            resetFormAfterSuccess();
+          }, 250);
         }
       });
     })();
   </script>
 </body>
 </html>
+
