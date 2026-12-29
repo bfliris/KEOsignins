@@ -5,9 +5,11 @@ const MISSING_LOG_CONFIG = {
   DASHBOARD_SHEET: 'Daily_Dashboard',
   DIRECTORY_SHEET: 'Staff_Directory',
   ARCHIVE_SHEET: 'Missing_Sign_In_Log',
-  TRIGGER_HOUR_HST: 9, // 9 = 9:00–10:00 AM window (change to 8, 15, etc. as needed)
+  SETTINGS_SHEET: 'Trigger_Settings',
+  TRIGGER_HOUR_HST: 9, // Default fallback hour (9:00 AM HST)
+  TRIGGER_MINUTE_HST: 0, // Default fallback minute
   SKIP_EMAIL_IF_LEAVE_SUBMITTED: true, // Don't email staff who already turned in a leave form
-  // Add non-workdays / state holidays in 'yyyy-MM-dd' format so breaks aren't logged
+  // Default holidays seeded into Trigger_Settings when first created
   HOLIDAYS: [
     '2026-12-25',
     '2027-01-01'
@@ -37,8 +39,10 @@ function addMissingSignInMenu() {
     .addItem('2. Create BCC Gmail Draft for Today', 'createBccDraftForToday')
     .addItem('3. Send Individual Reminder Emails for Today', 'sendIndividualEmailsForToday')
     .addSeparator()
+    .addItem('Edit Daily Workday Trigger (Settings Tab)', 'openTriggerSettingsTab')
+    .addItem('Apply / Sync Trigger Settings', 'applyWorkdayTriggerSettings')
+    .addSeparator()
     .addItem('Setup Recorded Hours Tab', 'setupRecordedHoursTabManual')
-    .addItem('Setup Daily Workday Trigger', 'setupWorkdayTrigger')
     .addToUi();
 }
 
@@ -54,7 +58,7 @@ function setupRecordedHoursTabManual() {
 }
 
 /**
- * Trigger handler for automated daily runs (skips weekends and listed holidays).
+ * Trigger handler for automated daily runs (reads live schedule, status, weekdays, and holidays from Trigger_Settings).
  */
 function logDailyMissingSignIns() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -63,9 +67,16 @@ function logDailyMissingSignIns() {
   const dayOfWeek = Number(Utilities.formatDate(now, tz, 'u')); // 1 = Mon ... 7 = Sun
   const todayStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
 
-  // Skip Saturday (6), Sunday (7), and configured holidays
-  if (dayOfWeek === 6 || dayOfWeek === 7) return;
-  if (MISSING_LOG_CONFIG.HOLIDAYS.includes(todayStr)) return;
+  const settings = getWorkdayTriggerSettings_(ss, tz);
+
+  // Skip if trigger is Paused or Off
+  if (settings.status !== 'Enabled') return;
+
+  // Skip if today's day of week is unchecked
+  if (!settings.activeDays[dayOfWeek]) return;
+
+  // Skip if today matches a configured holiday or holiday date range
+  if (isHolidayDate_(todayStr, settings.holidays)) return;
 
   recordMissingForDate_(ss, todayStr, false);
 }
@@ -320,9 +331,104 @@ function sendIndividualEmailsForToday() {
 }
 
 /**
- * Installs (or refreshes) the daily time-driven trigger. Run once to activate.
+ * Opens (and creates if needed) the Trigger_Settings tab and enables automatic sync on edit.
+ */
+function openTriggerSettingsTab() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
+  const sheet = getOrCreateTriggerSettingsSheet_(ss);
+  ensureSettingsAutoSyncTrigger_(ss);
+  refreshTriggerStatusDisplay_(ss, tz);
+  ss.setActiveSheet(sheet);
+}
+
+/**
+ * Reads Trigger_Settings, installs/updates/removes the daily clock trigger, and shows confirmation.
+ */
+function applyWorkdayTriggerSettings() {
+  const ui = SpreadsheetApp.getUi();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
+  const sheet = getOrCreateTriggerSettingsSheet_(ss);
+  const settings = getWorkdayTriggerSettings_(ss, tz);
+
+  if (!settings.timeValid) {
+    ss.setActiveSheet(sheet);
+    ui.alert(
+      'Invalid Trigger Time',
+      'Please enter a valid time in "Trigger Time (HST)" (for example: 8:30 AM, 9:00 AM, or 14:15), then try again.',
+      ui.ButtonSet.OK
+    );
+    return;
+  }
+
+  const summary = syncWorkdayClockTrigger_(ss, settings, tz);
+  ui.alert('Daily Workday Trigger Updated', summary, ui.ButtonSet.OK);
+}
+
+/**
+ * Backwards-compatible alias for setupWorkdayTrigger().
  */
 function setupWorkdayTrigger() {
+  applyWorkdayTriggerSettings();
+}
+
+/**
+ * Installable onEdit handler that auto-syncs clock triggers when Trigger_Settings is edited.
+ */
+function handleTriggerSettingsEdit(e) {
+  if (!e || !e.range) return;
+  const sheet = e.range.getSheet();
+  if (!sheet || sheet.getName() !== MISSING_LOG_CONFIG.SETTINGS_SHEET) return;
+
+  const startRow = e.range.getRow();
+  const endRow = e.range.getLastRow();
+  const startCol = e.range.getColumn();
+  const endCol = e.range.getLastColumn();
+
+  // Ignore header row or programmatic status row (row 12)
+  if (endRow <= 1 || (startRow === 12 && endRow === 12 && startCol <= 3)) return;
+
+  const ss = sheet.getParent();
+  const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
+  const settings = getWorkdayTriggerSettings_(ss, tz);
+
+  const editedStatusOrTime = startCol <= 2 && endCol >= 2 && startRow <= 3 && endRow >= 2;
+  const editedDays = startCol <= 2 && endCol >= 2 && startRow <= 10 && endRow >= 4;
+  const editedHolidays = startCol <= 7 && endCol >= 5 && endRow >= 2;
+
+  if (editedStatusOrTime) {
+    if (!settings.timeValid) {
+      updateStatusRowCells_(
+        sheet,
+        'Invalid Time Format',
+        'Enter a valid HST time in B3 (e.g., 8:30 AM or 9:00 AM).'
+      );
+      if (typeof ss.toast === 'function') {
+        ss.toast('Invalid time in Trigger Time (HST). Use formats like 8:30 AM.', 'Trigger Settings', 6);
+      }
+      return;
+    }
+    syncWorkdayClockTrigger_(ss, settings, tz);
+    if (typeof ss.toast === 'function') {
+      ss.toast(
+        `Trigger synced: ${settings.status} (${settings.timeDisplay} HST, ${formatActiveDaysSummary_(settings.activeDays)}).`,
+        'Sign-In Admin',
+        5
+      );
+    }
+  } else if (editedDays || editedHolidays) {
+    refreshTriggerStatusDisplay_(ss, tz);
+    if (typeof ss.toast === 'function') {
+      ss.toast('Workday schedule and holiday exclusions saved.', 'Sign-In Admin', 4);
+    }
+  }
+}
+
+/**
+ * Installs/deletes the daily clock trigger to match Trigger_Settings and updates the Live Trigger Status row.
+ */
+function syncWorkdayClockTrigger_(ss, settings, tz) {
   const handlerName = 'logDailyMissingSignIns';
   ScriptApp.getProjectTriggers().forEach(trigger => {
     if (trigger.getHandlerFunction() === handlerName) {
@@ -330,16 +436,424 @@ function setupWorkdayTrigger() {
     }
   });
 
-  ScriptApp.newTrigger(handlerName)
-    .timeBased()
-    .everyDays(1)
-    .atHour(MISSING_LOG_CONFIG.TRIGGER_HOUR_HST)
-    .inTimezone('Pacific/Honolulu')
-    .create();
+  ensureSettingsAutoSyncTrigger_(ss);
 
-  SpreadsheetApp.getUi().alert(
-    `Daily workday trigger set! Missing sign-ins will be logged Monday–Friday between ${MISSING_LOG_CONFIG.TRIGGER_HOUR_HST}:00 and ${MISSING_LOG_CONFIG.TRIGGER_HOUR_HST + 1}:00 HST.`
+  if (settings.status !== 'Off') {
+    createDailyClockTriggerAt_(handlerName, settings.hour, settings.minute);
+  }
+
+  return refreshTriggerStatusDisplay_(ss, tz);
+}
+
+function createDailyClockTriggerAt_(handlerName, hour, minute) {
+  try {
+    const builder = ScriptApp.newTrigger(handlerName)
+      .timeBased()
+      .everyDays(1)
+      .atHour(hour);
+    if (typeof builder.nearMinute === 'function') {
+      builder.nearMinute(minute);
+    }
+    builder.inTimezone('Pacific/Honolulu').create();
+  } catch (_) {
+    // Fallback to nearest 15-minute bucket or hour-only if Apps Script rejects a specific minute
+    const snapped = (Math.round(minute / 15) * 15) % 60;
+    const fallbackBuilder = ScriptApp.newTrigger(handlerName)
+      .timeBased()
+      .everyDays(1)
+      .atHour(hour);
+    if (typeof fallbackBuilder.nearMinute === 'function' && snapped > 0) {
+      fallbackBuilder.nearMinute(snapped);
+    }
+    fallbackBuilder.inTimezone('Pacific/Honolulu').create();
+  }
+}
+
+/**
+ * Ensures an installable spreadsheet onEdit trigger exists so edits in Trigger_Settings sync automatically.
+ */
+function ensureSettingsAutoSyncTrigger_(ss) {
+  const editHandler = 'handleTriggerSettingsEdit';
+  const exists = ScriptApp.getProjectTriggers().some(
+    t => t.getHandlerFunction() === editHandler
   );
+  if (!exists) {
+    ScriptApp.newTrigger(editHandler)
+      .forSpreadsheet(ss)
+      .onEdit()
+      .create();
+  }
+}
+
+/**
+ * Creates the Trigger_Settings tab with dropdowns, weekday checkboxes, and a holiday calendar table if not present.
+ */
+function getOrCreateTriggerSettingsSheet_(ss) {
+  let sheet = ss.getSheetByName(MISSING_LOG_CONFIG.SETTINGS_SHEET);
+  if (sheet) return sheet;
+
+  sheet = ss.insertSheet(MISSING_LOG_CONFIG.SETTINGS_SHEET);
+
+  const defaultTime = formatHourMinute12_(
+    MISSING_LOG_CONFIG.TRIGGER_HOUR_HST,
+    MISSING_LOG_CONFIG.TRIGGER_MINUTE_HST || 0
+  );
+
+  const configRows = [
+    ['Trigger Setting', 'Value', 'Notes / Instructions'],
+    ['Trigger Status', 'Enabled', 'Enabled = active; Paused = temporarily skip runs; Off = remove daily background trigger.'],
+    ['Trigger Time (HST)', defaultTime, 'Pick or type a time in HST (e.g., 8:30 AM, 9:00 AM, 2:15 PM). Apps Script fires within +/- 15 mins.'],
+    ['Monday', true, 'Check the days of the week when missing sign-ins should be logged.'],
+    ['Tuesday', true, ''],
+    ['Wednesday', true, ''],
+    ['Thursday', true, ''],
+    ['Friday', true, ''],
+    ['Saturday', false, ''],
+    ['Sunday', false, ''],
+    ['', '', ''],
+    ['Live Trigger Status', 'Not Synced Yet', 'Click "Sign-In Admin > Apply / Sync Trigger Settings" once to activate.']
+  ];
+
+  sheet.getRange(1, 1, configRows.length, 3).setValues(configRows);
+  sheet.getRange('A1:C1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
+  sheet.getRange('A2:A10').setFontWeight('bold');
+  sheet.getRange('C2:C10').setFontColor('#57534e');
+  sheet.getRange('A12:C12').setBackground('#fdf6ec');
+  sheet.getRange('A12:B12').setFontWeight('bold').setFontColor('#4a0e0e');
+
+  // Status dropdown (B2)
+  const statusRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['Enabled', 'Paused', 'Off'], true)
+    .setAllowInvalid(false)
+    .build();
+  sheet.getRange('B2').setDataValidation(statusRule);
+
+  // Time dropdown (B3) - allow custom typed times as well
+  const timeOptions = [
+    '6:00 AM', '6:30 AM',
+    '7:00 AM', '7:15 AM', '7:30 AM', '7:45 AM',
+    '8:00 AM', '8:15 AM', '8:30 AM', '8:45 AM',
+    '9:00 AM', '9:15 AM', '9:30 AM', '9:45 AM',
+    '10:00 AM', '10:15 AM', '10:30 AM', '10:45 AM',
+    '11:00 AM', '11:30 AM',
+    '12:00 PM', '12:30 PM',
+    '1:00 PM', '1:30 PM',
+    '2:00 PM', '2:30 PM',
+    '3:00 PM', '3:30 PM',
+    '4:00 PM'
+  ];
+  const timeRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(timeOptions, true)
+    .setAllowInvalid(true)
+    .build();
+  sheet.getRange('B3').setNumberFormat('@').setDataValidation(timeRule).setValue(defaultTime);
+
+  // Weekday checkboxes (B4:B10)
+  const checkboxBuilder = SpreadsheetApp.newDataValidation();
+  if (typeof checkboxBuilder.requireCheckbox === 'function') {
+    sheet.getRange('B4:B10').setDataValidation(checkboxBuilder.requireCheckbox().build());
+  }
+
+  // Holiday / Non-Workday table (Columns E:G)
+  sheet.getRange('E1:G1')
+    .setValues([['Holiday_Start_Date', 'Holiday_End_Date (Optional)', 'Holiday / Break Description']])
+    .setFontWeight('bold')
+    .setBackground('#4a0e0e')
+    .setFontColor('#f3e5cc');
+
+  const defaultHolidays = (MISSING_LOG_CONFIG.HOLIDAYS || []).map(d => {
+    let label = 'Holiday / Non-Workday';
+    if (d.endsWith('-12-25')) label = 'Christmas Day';
+    else if (d.endsWith('-01-01')) label = 'New Year\'s Day';
+    return [d, '', label];
+  });
+  if (defaultHolidays.length > 0) {
+    sheet.getRange(2, 5, defaultHolidays.length, 3).setValues(defaultHolidays);
+  }
+
+  const dateValidationBuilder = SpreadsheetApp.newDataValidation();
+  if (typeof dateValidationBuilder.requireDate === 'function') {
+    const dateRule = dateValidationBuilder.requireDate().setAllowInvalid(false).build();
+    sheet.getRange('E2:F200').setDataValidation(dateRule).setNumberFormat('yyyy-mm-dd');
+  }
+
+  // Conditional formatting for Trigger Status cell (B2)
+  if (typeof SpreadsheetApp.newConditionalFormatRule === 'function') {
+    const statusCell = sheet.getRange('B2');
+    const enabledFmt = SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('Enabled')
+      .setBackground('#dcfce7')
+      .setFontColor('#166534')
+      .setBold(true)
+      .setRanges([statusCell])
+      .build();
+    const pausedFmt = SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('Paused')
+      .setBackground('#fef3c7')
+      .setFontColor('#92400e')
+      .setBold(true)
+      .setRanges([statusCell])
+      .build();
+    const offFmt = SpreadsheetApp.newConditionalFormatRule()
+      .whenTextEqualTo('Off')
+      .setBackground('#fee2e2')
+      .setFontColor('#991b1b')
+      .setBold(true)
+      .setRanges([statusCell])
+      .build();
+    sheet.setConditionalFormatRules([enabledFmt, pausedFmt, offFmt]);
+  }
+
+  sheet.setFrozenRows(1);
+  if (typeof sheet.setColumnWidth === 'function') {
+    sheet.setColumnWidth(1, 185);
+    sheet.setColumnWidth(2, 165);
+    sheet.setColumnWidth(3, 420);
+    sheet.setColumnWidth(4, 30);
+    sheet.setColumnWidth(5, 155);
+    sheet.setColumnWidth(6, 195);
+    sheet.setColumnWidth(7, 240);
+  }
+
+  return sheet;
+}
+
+/**
+ * Reads current workday trigger settings from Trigger_Settings (or falls back to MISSING_LOG_CONFIG defaults).
+ */
+function getWorkdayTriggerSettings_(ss, tz) {
+  const defaultHour = MISSING_LOG_CONFIG.TRIGGER_HOUR_HST;
+  const defaultMin = MISSING_LOG_CONFIG.TRIGGER_MINUTE_HST || 0;
+  const defaults = {
+    status: 'Enabled',
+    hour: defaultHour,
+    minute: defaultMin,
+    timeDisplay: formatHourMinute12_(defaultHour, defaultMin),
+    timeValid: true,
+    activeDays: { 1: true, 2: true, 3: true, 4: true, 5: true, 6: false, 7: false },
+    holidays: (MISSING_LOG_CONFIG.HOLIDAYS || []).map(d => ({ start: d, end: d }))
+  };
+
+  const sheet = ss.getSheetByName(MISSING_LOG_CONFIG.SETTINGS_SHEET);
+  if (!sheet) return defaults;
+
+  const values = sheet.getDataRange().getValues();
+  if (values.length <= 1) return defaults;
+
+  const dayNameToIso = {
+    monday: 1,
+    tuesday: 2,
+    wednesday: 3,
+    thursday: 4,
+    friday: 5,
+    saturday: 6,
+    sunday: 7
+  };
+
+  let status = defaults.status;
+  let hour = defaults.hour;
+  let minute = defaults.minute;
+  let timeDisplay = defaults.timeDisplay;
+  let timeValid = true;
+  const activeDays = Object.assign({}, defaults.activeDays);
+
+  for (let r = 1; r < values.length; r++) {
+    const rawKey = String(values[r][0] || '').trim().toLowerCase();
+    const rawVal = values[r][1];
+    if (!rawKey) continue;
+
+    if (rawKey === 'trigger status') {
+      const s = String(rawVal || '').trim().toLowerCase();
+      if (s === 'paused') status = 'Paused';
+      else if (s === 'off' || s === 'disabled' || s === 'no' || s === 'false') status = 'Off';
+      else status = 'Enabled';
+    } else if (rawKey.indexOf('trigger time') === 0) {
+      const parsedTime = parseTriggerTimeCell_(rawVal, tz);
+      if (parsedTime.valid) {
+        hour = parsedTime.hour;
+        minute = parsedTime.minute;
+        timeDisplay = parsedTime.display;
+      } else {
+        timeValid = false;
+      }
+    } else {
+      for (const dayName in dayNameToIso) {
+        if (rawKey === dayName || rawKey.endsWith(dayName)) {
+          activeDays[dayNameToIso[dayName]] = parseCheckboxBool_(rawVal);
+        }
+      }
+    }
+  }
+
+  // Parse Holidays from Columns E (index 4) and F (index 5)
+  const holidays = [];
+  for (let r = 1; r < values.length; r++) {
+    const startStr = normalizeSheetDateStr_(values[r][4], tz);
+    const endStr = normalizeSheetDateStr_(values[r][5], tz);
+    if (!startStr && !endStr) continue;
+    const effectiveStart = startStr || endStr;
+    const effectiveEnd = endStr || startStr;
+    const lo = effectiveStart <= effectiveEnd ? effectiveStart : effectiveEnd;
+    const hi = effectiveStart <= effectiveEnd ? effectiveEnd : effectiveStart;
+    holidays.push({ start: lo, end: hi });
+  }
+
+  return {
+    status: status,
+    hour: hour,
+    minute: minute,
+    timeDisplay: timeDisplay,
+    timeValid: timeValid,
+    activeDays: activeDays,
+    holidays: holidays
+  };
+}
+
+function isHolidayDate_(todayStr, holidays) {
+  for (let i = 0; i < (holidays || []).length; i++) {
+    const h = holidays[i];
+    if (!h || !h.start) continue;
+    const end = h.end || h.start;
+    if (todayStr >= h.start && todayStr <= end) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseCheckboxBool_(val) {
+  if (val === true) return true;
+  if (val === false || val === null || val === undefined) return false;
+  const s = String(val).trim().toLowerCase();
+  return s === 'true' || s === 'yes' || s === '1' || s === 'checked';
+}
+
+function parseTriggerTimeCell_(rawVal, tz) {
+  if (rawVal && typeof rawVal.getTime === 'function' && !isNaN(rawVal.getTime())) {
+    const h = Number(Utilities.formatDate(rawVal, tz, 'H'));
+    const m = Number(Utilities.formatDate(rawVal, tz, 'm'));
+    return { valid: true, hour: h, minute: m, display: formatHourMinute12_(h, m) };
+  }
+
+  if (typeof rawVal === 'number' && !isNaN(rawVal)) {
+    if (Number.isInteger(rawVal) && rawVal >= 0 && rawVal <= 23) {
+      return { valid: true, hour: rawVal, minute: 0, display: formatHourMinute12_(rawVal, 0) };
+    }
+    if (rawVal >= 0 && rawVal < 1) {
+      const totalMins = Math.round(rawVal * 1440) % 1440;
+      const h = Math.floor(totalMins / 60);
+      const m = totalMins % 60;
+      return { valid: true, hour: h, minute: m, display: formatHourMinute12_(h, m) };
+    }
+  }
+
+  const str = String(rawVal || '').trim();
+  const match = str.match(/^(\d{1,2})(?::(\d{2}))?(?::\d{2})?\s*(AM|PM)?$/i);
+  if (!match) {
+    return { valid: false, hour: 9, minute: 0, display: '' };
+  }
+
+  let h = parseInt(match[1], 10);
+  const m = match[2] !== undefined ? parseInt(match[2], 10) : 0;
+  const meridiem = (match[3] || '').toUpperCase();
+
+  if (m < 0 || m > 59) return { valid: false, hour: 9, minute: 0, display: '' };
+
+  if (meridiem) {
+    if (h < 1 || h > 12) return { valid: false, hour: 9, minute: 0, display: '' };
+    if (meridiem === 'PM' && h < 12) h += 12;
+    if (meridiem === 'AM' && h === 12) h = 0;
+  } else if (h < 0 || h > 23) {
+    return { valid: false, hour: 9, minute: 0, display: '' };
+  }
+
+  return { valid: true, hour: h, minute: m, display: formatHourMinute12_(h, m) };
+}
+
+function formatHourMinute12_(hour, minute) {
+  const ampm = hour >= 12 ? 'PM' : 'AM';
+  const h12 = hour % 12 || 12;
+  const mm = minute < 10 ? '0' + minute : String(minute);
+  return `${h12}:${mm} ${ampm}`;
+}
+
+function formatActiveDaysSummary_(activeDays) {
+  const names = [
+    [1, 'Mon'],
+    [2, 'Tue'],
+    [3, 'Wed'],
+    [4, 'Thu'],
+    [5, 'Fri'],
+    [6, 'Sat'],
+    [7, 'Sun']
+  ];
+  const enabled = names.filter(([d]) => activeDays[d]).map(([, label]) => label);
+  if (enabled.length === 0) return 'No days selected';
+  if (enabled.join(',') === 'Mon,Tue,Wed,Thu,Fri') return 'Mon–Fri';
+  if (enabled.length === 7) return 'Every day';
+  return enabled.join(', ');
+}
+
+function normalizeSheetDateStr_(val, tz) {
+  if (!val && val !== 0) return '';
+  if (val && typeof val.getTime === 'function' && !isNaN(val.getTime())) {
+    return Utilities.formatDate(val, tz, 'yyyy-MM-dd');
+  }
+  const str = String(val).trim();
+  if (!str) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const usMatch = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (usMatch) {
+    const mm = usMatch[1].padStart(2, '0');
+    const dd = usMatch[2].padStart(2, '0');
+    return `${usMatch[3]}-${mm}-${dd}`;
+  }
+  return '';
+}
+
+function refreshTriggerStatusDisplay_(ss, tz) {
+  const sheet = ss.getSheetByName(MISSING_LOG_CONFIG.SETTINGS_SHEET);
+  const settings = getWorkdayTriggerSettings_(ss, tz);
+  const hasClockTrigger = ScriptApp.getProjectTriggers().some(
+    t => t.getHandlerFunction() === 'logDailyMissingSignIns'
+  );
+  const daysSummary = formatActiveDaysSummary_(settings.activeDays);
+  const holidayCount = settings.holidays.length;
+  const stamp = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm');
+
+  let stateText = '';
+  let detailText = '';
+
+  if (settings.status === 'Off' || !hasClockTrigger) {
+    stateText = settings.status === 'Off' ? 'Off (Trigger Removed)' : 'Not Installed Yet';
+    detailText = settings.status === 'Off'
+      ? `Daily background trigger removed (${stamp} HST). Set Status to Enabled to reactivate.`
+      : 'Click "Sign-In Admin > Apply / Sync Trigger Settings" to activate.';
+  } else if (settings.status === 'Paused') {
+    stateText = 'Paused';
+    detailText = `Trigger is paused — scheduled runs (${settings.timeDisplay} HST, ${daysSummary}) are skipped until re-enabled. (${stamp} HST)`;
+  } else {
+    stateText = `Active (~${settings.timeDisplay} HST)`;
+    detailText = `Runs ${daysSummary} (~${settings.timeDisplay} HST, +/- 15m), skipping ${holidayCount} holiday entry/entries. Synced ${stamp} HST.`;
+  }
+
+  if (sheet) {
+    updateStatusRowCells_(sheet, stateText, detailText);
+  }
+
+  return `${stateText}\n${detailText}`;
+}
+
+function updateStatusRowCells_(sheet, stateText, detailText) {
+  const data = sheet.getDataRange().getValues();
+  let statusRow = 12;
+  for (let r = 1; r < data.length; r++) {
+    if (String(data[r][0] || '').trim().toLowerCase() === 'live trigger status') {
+      statusRow = r + 1;
+      break;
+    }
+  }
+  sheet.getRange(statusRow, 2, 1, 2).setValues([[stateText, detailText]]);
 }
 
 /**
@@ -412,4 +926,5 @@ function formatCellDate_(val, tz) {
   }
   return String(val).trim();
 }
+
 

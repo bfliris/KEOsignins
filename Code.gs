@@ -140,6 +140,11 @@ function setupSpreadsheet() {
 
   // 5. Recorded_Hours (for Classified and Casual daily hours tracking)
   getOrCreateRecordedHoursSheet_(ss);
+
+  // 6. Trigger_Settings (for editing the daily workday missing sign-in trigger)
+  if (typeof getOrCreateTriggerSettingsSheet_ === 'function') {
+    getOrCreateTriggerSettingsSheet_(ss);
+  }
 }
 
 /**
