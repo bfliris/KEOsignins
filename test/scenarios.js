@@ -88,8 +88,41 @@ test('Teacher leaves at 11:40 AM: Sign Out asks for Early Sign-Out; Early Sign-O
   assert.ok(b.success && /leave form/.test(b.message), b.message);
   assert.strictEqual(log(t, 'Santos, Maria')[0].Notes, 'Early: Medical / Dental Appointment');
   assert.strictEqual(log(t, 'Santos, Maria')[0].Hours, '', 'teachers are not hourly');
+  const line = review(t, 'Santos, Maria');
+  assert.strictEqual(line.length, 1, 'on Review right away');
+  assert.strictEqual(line[0].Issue, 'Early Sign-Out (11:40 AM)');
+  assert.strictEqual(line[0].Notes, 'Reason: Medical / Dental Appointment');
   at('2027-01-04', '5:00 PM'); t.gs.tick();
-  assert.strictEqual(review(t, 'Santos, Maria')[0].Issue, 'Left early (11:40 AM)');
+  assert.deepStrictEqual(review(t, 'Santos, Maria'), line, 'the report adds no second line');
+});
+
+test('Every Early Sign-Out goes to Review and stays there until reviewed: no end time, after the end time, or after coming back', () => {
+  const t = fresh();
+  at('2027-01-04', '6:00 AM'); punch(t, '10080008', 'Sign In'); punch(t, '10050005', 'Sign In'); punch(t, '00030003', 'Sign In');
+  at('2027-01-04', '10:00 AM');
+  assert.ok(punch(t, '10080008', 'Early Sign-Out', 'Personal Illness').success); // Lee has no scheduled end
+  assert.ok(punch(t, '10050005', 'Early Sign-Out', 'Family Emergency').success); // Akana leaves, then comes back
+  at('2027-01-04', '12:00 PM'); punch(t, '10050005', 'Sign In');
+  at('2027-01-04', '2:30 PM'); assert.ok(punch(t, '00030003', 'Early Sign-Out', 'Other: overtime done').success); // after Kahale's 2:20 PM end
+  at('2027-01-04', '3:30 PM'); assert.ok(punch(t, '10050005', 'Sign Out').success);
+  at('2027-01-04', '5:00 PM'); t.gs.tick();
+  at('2027-01-05', '9:00 AM'); t.gs.tick();
+  assert.deepStrictEqual(review(t, 'Lee, Bo').map((r) => [r.Issue, r.Review, r.Notes]), [['Early Sign-Out (10:00 AM)', '', 'Reason: Personal Illness']]);
+  assert.deepStrictEqual(review(t, 'Akana, Pua').map((r) => [r.Issue, r.Review]), [['Early Sign-Out (10:00 AM)', '']]);
+  assert.deepStrictEqual(review(t, 'Kahale, Lani').map((r) => [r.Issue, r.Review]), [['Early Sign-Out (2:30 PM)', '']]);
+  const line = rowsOf(t, 'Review').findIndex((r) => r[1] === 'Lee, Bo') + 2;
+  edit(t, 'Review', line, 6, 'Unexpected absence');
+  assert.strictEqual(review(t, 'Lee, Bo')[0].Paperwork, 'Needed');
+});
+
+test('A planned early leave typed in ahead of time is filled in, not duplicated', () => {
+  const t = fresh();
+  tab(t, 'Review').appendRow([new Date('2027-01-04T00:00:00-10:00'), 'Santos, Maria', '', '', '', 'Scheduled absence', '', 'Dentist 1 PM', '']);
+  at('2027-01-04', '7:40 AM'); punch(t, '10010001', 'Sign In');
+  at('2027-01-04', '12:30 PM'); punch(t, '10010001', 'Early Sign-Out', 'Medical / Dental Appointment');
+  at('2027-01-04', '5:00 PM'); t.gs.tick();
+  assert.deepStrictEqual(review(t, 'Santos, Maria').map((r) => [r.Issue, r.Review, r.Notes]),
+    [['Early Sign-Out (12:30 PM)', 'Scheduled absence', 'Dentist 1 PM; Reason: Medical / Dental Appointment']]);
 });
 
 test('Sign-out 10 minutes before Scheduled End is not flagged', () => {

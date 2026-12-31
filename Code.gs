@@ -32,7 +32,7 @@ const TABS = {
 };
 
 const REVIEW = { SCHEDULED: 'Scheduled absence', UNEXPECTED: 'Unexpected absence', HERE: 'Was here', NONE: 'No leave needed' };
-const NO_IN = 'No sign-in', NO_OUT = 'No sign-out', EARLY = 'Left early';
+const NO_IN = 'No sign-in', NO_OUT = 'No sign-out', EARLY = 'Left early', SELF_EARLY = 'Early Sign-Out'; // SELF_EARLY: reported at the kiosk
 const ACTIONS = ['Sign In', 'Sign Out', 'Early Sign-Out'];
 
 /* ------------------------------------------------------------------ setup */
@@ -317,7 +317,7 @@ function report_(day, over) {
     const issue = issue_(people[name], info, over);
     if (!issue) return;
     const mine = lines.filter(function (r) { return r[NAME] === name; });
-    if (mine.some(function (r) { return r['Issue'].split(' (')[0] === issue.split(' (')[0]; })) return;
+    if (mine.some(function (r) { return kind_(r['Issue']) === kind_(issue); })) return;
     const ahead = mine.filter(function (r) { return !r['Issue']; })[0]; // typed in ahead of time by the office
     if (ahead) { set_('Review', ahead._row, 'Issue', issue); set_('Review', ahead._row, TYPE, people[name].type); set_('Review', ahead._row, 'Staff Type', people[name].staff); return; }
     const o = { 'Date': date_(day), 'Staff Type': people[name].staff, 'Issue': issue };
@@ -334,10 +334,32 @@ function recheck_() {
   read_('Review').forEach(function (r) {
     const day = toDay_(r._v['Date']), p = people[r[NAME]];
     if (!r['Issue'] || r['Review'] || !day || !p) return;
+    if (r['Issue'].indexOf(SELF_EARLY) === 0) return; // reported at the kiosk: stays until the office reviews it
     const issue = issue_(p, days[day] = days[day] || day_(day), day < today || r['Issue'] !== NO_IN);
     if (!issue) set_('Review', r._row, 'Review', REVIEW.HERE);
     else if (issue !== r['Issue']) set_('Review', r._row, 'Issue', issue);
   });
+}
+
+/** 'Left early (2:00 PM)' and 'Early Sign-Out (2:00 PM)' are the same kind of issue. */
+function kind_(issue) {
+  const k = String(issue).split(' (')[0];
+  return k === SELF_EARLY ? EARLY : k;
+}
+
+/** Adds an Early Sign-Out from the kiosk to Review right away, with the reason in Notes. */
+function earlyLine_(p, time, reason) {
+  const today = today_(), issue = SELF_EARLY + ' (' + time + ')', note = 'Reason: ' + reason;
+  const mine = read_('Review').filter(function (r) { return r[NAME] === p.name && toDay_(r._v['Date']) === today; });
+  const ahead = mine.filter(function (r) { return !r['Issue']; })[0]; // a planned early leave the office typed in ahead of time
+  if (ahead) {
+    set_('Review', ahead._row, 'Issue', issue); set_('Review', ahead._row, TYPE, p.type); set_('Review', ahead._row, 'Staff Type', p.staff);
+    set_('Review', ahead._row, 'Notes', ahead['Notes'] ? ahead['Notes'] + '; ' + note : note);
+    return;
+  }
+  const o = { 'Date': date_(today), 'Staff Type': p.staff, 'Issue': issue, 'Notes': note };
+  o[NAME] = p.name; o[TYPE] = p.type;
+  append_('Review', o);
 }
 
 /** Everything needed to judge one day. */
@@ -449,7 +471,10 @@ function recordAttendance(payload) {
       set_('Sign-In Log', row._row, OUT, time);
       if (p.type !== 'Certificated') set_('Sign-In Log', row._row, 'Actual Hours', hours_(p, row, minutes_(row[IN]), now));
       set_('Sign-In Log', row._row, 'Initials', row['Initials'] ? row['Initials'] + ' / ' + initials : initials);
-      if (action === 'Early Sign-Out') set_('Sign-In Log', row._row, 'Notes', (row['Notes'] ? row['Notes'] + '; ' : '') + 'Early: ' + reason);
+      if (action === 'Early Sign-Out') {
+        set_('Sign-In Log', row._row, 'Notes', (row['Notes'] ? row['Notes'] + '; ' : '') + 'Early: ' + reason);
+        earlyLine_(p, time, reason);
+      }
       mirror_(p);
       return {
         success: true,
