@@ -39,9 +39,12 @@
     <!-- Main Card -->
     <div class="bg-white rounded-2xl shadow-md border border-stone-200 overflow-hidden">
       <!-- Tabs -->
-      <div class="grid grid-cols-2 border-b border-stone-200 bg-stone-50">
+      <div class="grid grid-cols-3 border-b border-stone-200 bg-stone-50">
         <button id="tabSignIn" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white">
           Daily Sign-In
+        </button>
+        <button id="tabEndShift" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700">
+          Sign Out
         </button>
         <button id="tabSignOut" type="button" class="py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700">
           Early Sign-Out
@@ -184,6 +187,7 @@
       const envBadge = document.getElementById('envBadge');
       const tabSignIn = document.getElementById('tabSignIn');
       const tabSignOut = document.getElementById('tabSignOut');
+      const tabEndShift = document.getElementById('tabEndShift');
       const modeDescription = document.getElementById('modeDescription');
       const reasonWrapper = document.getElementById('reasonWrapper');
       const reasonSelect = document.getElementById('reasonSelect');
@@ -277,31 +281,57 @@
       updateClock();
       setInterval(updateClock, 1000);
 
+      const TAB_OFF = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
+      const BTN = ' active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
+      const MODES = {
+        'Sign In': {
+          tab: tabSignIn,
+          tabOn: 'py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white',
+          text: 'Aloha! Enter your 8-digit Employee ID and initials as your digital signature to record your arrival for today.',
+          textClass: 'text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3',
+          button: 'Sign In Now',
+          buttonClass: 'w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e]' + BTN
+        },
+        'Sign Out': {
+          tab: tabEndShift,
+          tabOn: 'py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white',
+          text: 'Finished your shift? Enter your Employee ID and initials to sign out. Leaving before your scheduled end time? Use Early Sign-Out instead.',
+          textClass: 'text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3',
+          button: 'Sign Out Now',
+          buttonClass: 'w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e]' + BTN
+        },
+        'Early Sign-Out': {
+          tab: tabSignOut,
+          tabOn: 'py-3.5 text-sm font-semibold transition border-b-2 border-[#b58b4e] text-[#7c5c2d] bg-white',
+          text: 'Signing out before your scheduled end time? Enter your ID, initials, and select a reason below.',
+          textClass: 'text-sm text-[#5c431f] bg-[#fbf3e4] border border-[#dfc598] rounded-xl p-3',
+          button: 'Submit Early Sign-Out',
+          buttonClass: 'w-full py-3.5 px-4 rounded-xl font-semibold text-[#3a0b0b] bg-[#c5a474] hover:bg-[#b5915e]' + BTN
+        }
+      };
+
       function setMode(mode) {
         currentMode = mode;
+        const m = MODES[mode];
         feedbackBox.classList.add('hidden');
-        if (mode === 'Sign In') {
-          tabSignIn.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-[#5c1111] text-[#5c1111] bg-white';
-          tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
-          modeDescription.textContent = 'Aloha! Enter your 8-digit Employee ID and initials as your digital signature to record your arrival for today.';
-          modeDescription.className = 'text-sm text-[#4a0e0e] bg-[#fdf6ec] border border-[#e3cca6] rounded-xl p-3';
-          reasonWrapper.classList.add('hidden');
-          reasonSelect.required = false;
-          submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-white bg-[#5c1111] hover:bg-[#4a0e0e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
-          submitBtnText.textContent = 'Sign In Now';
-        } else {
-          tabSignOut.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-[#b58b4e] text-[#7c5c2d] bg-white';
-          tabSignIn.className = 'py-3.5 text-sm font-semibold transition border-b-2 border-transparent text-slate-500 hover:text-slate-700';
-          modeDescription.textContent = 'Signing out before your scheduled end time? Enter your ID, initials, and select a reason below.';
-          modeDescription.className = 'text-sm text-[#5c431f] bg-[#fbf3e4] border border-[#dfc598] rounded-xl p-3';
-          reasonWrapper.classList.remove('hidden');
-          reasonSelect.required = true;
-          submitBtn.className = 'w-full py-3.5 px-4 rounded-xl font-semibold text-[#3a0b0b] bg-[#c5a474] hover:bg-[#b5915e] active:scale-[0.99] transition shadow-sm flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed';
-          submitBtnText.textContent = 'Submit Early Sign-Out';
+        Object.keys(MODES).forEach((k) => { MODES[k].tab.className = k === mode ? MODES[k].tabOn : TAB_OFF; });
+        modeDescription.textContent = m.text;
+        modeDescription.className = m.textClass;
+        const early = mode === 'Early Sign-Out';
+        reasonWrapper.classList.toggle('hidden', !early);
+        reasonSelect.required = early;
+        if (!early) {
+          reasonSelect.value = '';
+          reasonOther.value = '';
+          reasonOther.classList.add('hidden');
+          reasonOther.required = false;
         }
+        submitBtn.className = m.buttonClass;
+        submitBtnText.textContent = m.button;
       }
 
       tabSignIn.addEventListener('click', () => setMode('Sign In'));
+      tabEndShift.addEventListener('click', () => setMode('Sign Out'));
       tabSignOut.addEventListener('click', () => setMode('Early Sign-Out'));
 
       reasonSelect.addEventListener('change', () => {
@@ -353,7 +383,7 @@
           google.script.run
             .withSuccessHandler((res) => {
               submitBtn.disabled = false;
-              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+              submitBtnText.textContent = MODES[currentMode].button;
               if (res.success) {
                 form.reset();
                 lookupStatus.classList.add('hidden');
@@ -361,19 +391,22 @@
                 // Shared terminal: return to Sign In mode for the next person.
                 // (setMode hides the feedback box, so show feedback after it.)
                 setMode('Sign In');
+              } else if (res.needReason) {
+                // Leaving before their scheduled end: keep ID and initials, ask for a reason.
+                setMode('Early Sign-Out');
               }
               showFeedback(res.success, res.message);
             })
             .withFailureHandler((err) => {
               submitBtn.disabled = false;
-              submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+              submitBtnText.textContent = MODES[currentMode].button;
               showFeedback(false, 'Connection error: ' + err.message);
             })
             .recordAttendance(payload);
         } else {
           setTimeout(() => {
             submitBtn.disabled = false;
-            submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
+            submitBtnText.textContent = MODES[currentMode].button;
             const name = demoStaff[employeeId];
             if (!name) {
               showFeedback(false, 'Demo Mode: Employee ID "' + employeeId + '" not found. Try 10010001, 10020002, or 10030003.');

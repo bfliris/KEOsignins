@@ -1,242 +1,537 @@
 /**
- * Keonepoko Elementary School - Staff Sign-In Web App (Code.gs)
- * 1. Run setupSpreadsheet() once to auto-build all 4 tabs, dropdowns, and formulas.
- * 2. Deploy as a Web App (Execute as: Me, Who has access: Anyone / Domain).
+ * KEONEPOKO ELEMENTARY - STAFF SIGN-IN
+ * In the spreadsheet that has the office's Staff_Directory tab: Extensions > Apps Script.
+ * Paste this in as Code.gs, add Index.html, save, reload the spreadsheet,
+ * then choose Staff Sign-In > Set up / repair.
+ *
+ * The kiosk (Index.html) logs sign-ins and sign-outs all day and fills in the yellow Actual
+ * columns on Staff_Directory. Those clear overnight; Sign-In Log keeps every day. At Daily
+ * Report Time, anyone missing or gone early is added to Review and emailed to the office manager.
+ *
+ * Functions ending in _ cannot be called from the kiosk page. Every other function can, so
+ * menu functions call SpreadsheetApp.getUi() first, which fails outside the spreadsheet.
  */
 
+const TZ = 'Pacific/Honolulu';
+
+// The office's own tab, read by position. Only sign-in, sign-out and hours are ever written to.
+const DIR = 'Staff_Directory';
+const COL = { id: 1, name: 2, email: 3, type: 4, staff: 5, days: 6, start: 7, end: 8, hours: 9, job: 10, timeIn: 11, timeOut: 12, actual: 13, active: 14, notes: 15 };
+
+const NAME = 'Full Name (Last, First)', TYPE = 'Employment Type', IN = 'Actual Sign-In', OUT = 'Actual Sign-Out', JOB = 'T-SEAS JOB#';
+const TABS = {
+  'Sign-In Log': ['Date', 'Employee ID', NAME, TYPE, 'Staff Type', 'Scheduled Start', 'Scheduled End', JOB, IN, OUT, 'Actual Hours', 'Initials', 'Notes'],
+  'Review': ['Date', NAME, TYPE, 'Staff Type', 'Issue', 'Review', 'Paperwork', 'Notes', 'Emailed'],
+  'Casual Schedule': ['Date', NAME, 'Scheduled Start', 'Scheduled End', JOB],
+  'Days Off': ['Date', 'Notes'],
+  'Settings': ['Setting', 'Value', 'What it does']
+};
+
+const REVIEW = { SCHEDULED: 'Scheduled absence', UNEXPECTED: 'Unexpected absence', HERE: 'Was here', NONE: 'No leave needed' };
+const NO_IN = 'No sign-in', NO_OUT = 'No sign-out', EARLY = 'Left early';
+const ACTIONS = ['Sign In', 'Sign Out', 'Early Sign-Out'];
+
+/* ------------------------------------------------------------------ setup */
+
+/** Creates the tabs, settings and trigger. Safe to run again. */
+function setup_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const dir = tab_(DIR);
+  if (!dir) throw new Error('This spreadsheet needs the office\'s Staff_Directory tab first.');
+  if (dir.getLastColumn() < COL.notes) {
+    throw new Error('Staff_Directory has ' + dir.getLastColumn() + ' columns. This needs the office\'s 15-column Staff_Directory (Employee ID through Notes).');
+  }
+  Object.keys(TABS).forEach(function (n) {
+    if (tab_(n) && tab_(n).getRange(1, 1, 1, TABS[n].length).getDisplayValues()[0].join() !== TABS[n].join()) {
+      throw new Error('The "' + n + '" tab is from an older version. Delete or rename it, then run setup again.');
+    }
+  });
+  ss.setSpreadsheetTimeZone(TZ);
+  dir.getRange(1, COL.timeIn).setValue(IN); // was a second "Actual Sign-Out"
+  dir.getRange(2, COL.timeIn, dir.getMaxRows() - 1, 2).setNumberFormat('h:mm am/pm');
+
+  const isNew = !tab_('Review');
+  Object.keys(TABS).forEach(function (name) {
+    if (tab_(name)) return;
+    const sh = ss.insertSheet(name, ss.getSheets().length), heads = TABS[name];
+    sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc').setWrap(true);
+    sh.setFrozenRows(1);
+    heads.forEach(function (h, c) {
+      const col = column_(name, h);
+      if (h === 'Date' || h === 'Emailed') col.setNumberFormat('ddd m/d/yyyy').setDataValidation(rule_().requireDate().setAllowInvalid(false).build());
+      if (/Start|End|Sign-|ID|JOB|Value/.test(h)) col.setNumberFormat('@'); // text keeps leading zeros and typed times as they are
+      if (/JOB|Actual|Review|Paperwork/.test(h)) col.setBackground('#fff2cc');
+      const wide = { Issue: 180, Review: 170, Notes: 280, 'Staff Type': 160, Setting: 190, Value: 460, 'What it does': 420 };
+      wide[NAME] = 190;
+      sh.setColumnWidth(c + 1, wide[h] || 115);
+    });
+  });
+
+  if (isNew) {
+    [
+      ['Office Manager Email', Session.getEffectiveUser().getEmail(), 'Gets the daily report'],
+      ['Daily Report Time', '5:00 PM', 'Set this after the last shift ends'],
+      ['Early Leave Minutes', '15', 'Signing out more than this many minutes before End Time is flagged'],
+      ['Deduct Break After Hours', '5', 'Shifts this long or longer lose the unpaid break in the person\'s schedule (for example 7:00 to 3:30 scheduled as 8 hours = 30 minutes)'],
+      ['Email Subject', 'Absence paperwork needed', 'Subject of the email to staff'],
+      ['Email Message', 'Aloha,\n\nThe office does not have your leave form for a recent absence or early departure. Please turn it in as soon as you can so your leave is recorded correctly.\n\nIf you already sent it, or you were at work and missed signing in, please reply and let me know.\n\nMahalo,\nFront Office',
+        'Goes to everyone at once by BCC, so do not include names or dates']
+    ].forEach(function (r) { tab_('Settings').appendRow(r); });
+
+    column_('Review', 'Review').setDataValidation(list_(Object.keys(REVIEW).map(function (k) { return REVIEW[k]; })));
+    column_('Review', 'Paperwork').setDataValidation(list_(['Needed', 'Received']));
+    ['Review', 'Sign-In Log', 'Casual Schedule'].forEach(function (t) {
+      column_(t, NAME).setDataValidation(rule_().requireValueInRange(dir.getRange(2, COL.name, dir.getMaxRows() - 1, 1), true).setAllowInvalid(false).build());
+    });
+
+    const red = '#fbd9d3', green = '#d5ecd9', blue = '#dfe3f4';
+    tab_('Review').setConditionalFormatRules([
+      color_('Review', 'Review', REVIEW.UNEXPECTED, red), color_('Review', 'Review', REVIEW.SCHEDULED, blue),
+      color_('Review', 'Review', REVIEW.HERE, green), color_('Review', 'Review', REVIEW.NONE, green),
+      color_('Review', 'Paperwork', 'Needed', red), color_('Review', 'Paperwork', 'Received', green)
+    ]);
+  }
+
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('tick').timeBased().everyMinutes(10).create();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('boardDay')) props.setProperty('boardDay', today_());
+}
+
+/* ------------------------------------------------------------ office menu */
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Staff Sign-In')
+    .addItem('Email staff who owe paperwork', 'menuEmail')
+    .addItem('Run today\'s report now', 'menuReport')
+    .addSeparator()
+    .addItem('Set up / repair', 'menuSetup')
+    .addToUi();
+}
+
+function menuSetup() {
+  const ui = SpreadsheetApp.getUi(); // also stops this from running on the kiosk page
+  setup_();
+  ui.alert('Setup is done.\n\nCheck the Settings tab, add school holidays to Days Off, then deploy the kiosk (Deploy > New deployment > Web app).');
+}
+
+function menuReport() {
+  const ui = SpreadsheetApp.getUi(); // also stops this from running on the kiosk page
+  const today = today_();
+  const n = locked_(function () { return report_(today, false); });
+  emailReport_(today);
+  ui.alert(n + (n === 1 ? ' line' : ' lines') + ' added to Review, and today\'s report was emailed.\n\nThe usual report still runs later and adds anything new.');
+}
+
+/** Opens a Gmail draft, from whoever clicked the menu, with everyone who owes paperwork in BCC. */
+function menuEmail() {
+  const ui = SpreadsheetApp.getUi(), s = settings_(), mail = {}, names = [], none = [];
+  const people = employees_(true);
+  Object.keys(people).forEach(function (n) { mail[n] = people[n].email; });
+  const lines = read_('Review');
+  const need = lines.filter(function (r) { return r['Paperwork'] === 'Needed'; });
+  need.forEach(function (r) {
+    const list = mail[r[NAME]] ? names : none;
+    if (list.indexOf(r[NAME]) < 0) list.push(r[NAME]);
+  });
+  const waiting = lines.filter(function (r) { return r['Issue'] && !r['Review']; }).length;
+  const extra = (none.length ? '\n\nNo email on file: ' + none.join('; ') : '') + (waiting ? '\n\nLines not reviewed yet, so not included: ' + waiting : '');
+  if (!names.length) { ui.alert('Nobody to email. No one has Paperwork set to Needed.' + extra); return; }
+
+  let links = '';
+  const size = 40; // very long links stop working, so big groups are split
+  for (let i = 0; i < names.length; i += size) {
+    const url = 'https://mail.google.com/mail/?view=cm&fs=1&bcc=' + encodeURIComponent(names.slice(i, i + size).map(function (n) { return mail[n]; }).join(',')) +
+      '&su=' + encodeURIComponent(s['Email Subject'] || '') + '&body=' + encodeURIComponent(s['Email Message'] || '');
+    links += '<p><a class="b" target="_blank" href="' + esc_(url) + '">Open draft in Gmail' + (names.length > size ? ' (' + (i / size + 1) + ')' : '') + '</a></p>';
+  }
+  need.forEach(function (r) { if (mail[r[NAME]]) set_('Review', r._row, 'Emailed', date_(today_())); });
+  ui.showModalDialog(HtmlService.createHtmlOutput(
+    '<style>body{font:15px/1.5 Arial,sans-serif;color:#15292d}.b{display:inline-block;background:#4a0e0e;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none}p{white-space:pre-line}</style>' +
+    '<p>To: ' + esc_(names.join('; ')) + '</p>' + links + '<p>Everyone is in BCC. Check the draft, then press Send.' + esc_(extra) + '</p>').setWidth(480).setHeight(340),
+    'Email staff who owe paperwork');
+}
+
+/* ----------------------------------------------------------- office edits */
+
+/** Runs on every edit in the spreadsheet. A simple trigger: no services that need authorization. */
+function onEdit(e) {
+  const range = e.range, name = range.getSheet().getName();
+  const c1 = range.getColumn(), c2 = c1 + range.getNumColumns() - 1, r1 = Math.max(2, range.getRow()), r2 = range.getRow() + range.getNumRows() - 1;
+  const hit = function (c) { return c >= c1 && c <= c2; };
+
+  if (name === DIR) {
+    if (hit(COL.job) || hit(COL.timeIn) || hit(COL.timeOut) || hit(COL.actual)) {
+      const people = employees_();
+      Object.keys(people).forEach(function (n) { if (people[n].row >= r1 && people[n].row <= r2) fromDirectory_(people[n], hit); });
+      recheck_();
+    }
+    return;
+  }
+  if (name !== 'Review' && name !== 'Sign-In Log') return;
+  const touched = function (h) { return hit(TABS[name].indexOf(h) + 1); };
+  const rows = read_(name).filter(function (r) { return r._row >= r1 && r._row <= r2; });
+
+  if (name === 'Review') {
+    if (touched('Review')) rows.forEach(function (r) {
+      if (r['Review'] === REVIEW.UNEXPECTED) { if (!r['Paperwork']) set_(name, r._row, 'Paperwork', 'Needed'); }
+      else if (r['Paperwork'] === 'Needed') set_(name, r._row, 'Paperwork', '');
+    });
+  } else if (touched(IN) || touched(OUT) || touched('Actual Hours')) {
+    if (touched(IN) || touched(OUT)) rows.forEach(fixLogRow_);
+    const people = employees_();
+    rows.forEach(function (r) { if (people[r[NAME]] && toDay_(r._v['Date']) === today_()) mirror_(people[r[NAME]]); });
+    recheck_();
+  }
+}
+
+/** The office typed in the yellow columns of Staff_Directory: carry it to today's line in the log. */
+function fromDirectory_(p, hit) {
+  let rows = todayRows_(p.name);
+  if (!rows.length) {
+    if (!p.typedIn && !p.typedOut) return;
+    addLog_(p, '', '');
+    rows = todayRows_(p.name);
+  }
+  const first = rows[0], last = rows[rows.length - 1];
+  if (hit(COL.job)) set_('Sign-In Log', last._row, JOB, p.job);
+  if (hit(COL.timeIn)) set_('Sign-In Log', first._row, IN, p.typedIn);
+  if (hit(COL.timeOut)) set_('Sign-In Log', last._row, OUT, p.typedOut);
+  if (hit(COL.timeIn) || hit(COL.timeOut)) {
+    todayRows_(p.name).forEach(fixLogRow_);
+    const now = todayRows_(p.name);
+    if (now.length === 1 && !now[0][IN] && !now[0][OUT]) tab_('Sign-In Log').deleteRow(now[0]._row); // both were cleared
+  } else if (hit(COL.actual) && rows.length === 1) set_('Sign-In Log', last._row, 'Actual Hours', p.typedHours);
+  mirror_(p);
+}
+
+/** Tidies typed times, refigures hours, and marks the cell pink with a reason if something is off. */
+function fixLogRow_(r) {
+  const p = employees_(true)[r[NAME]], a = minutes_(r[IN]), b = minutes_(r[OUT]);
+  const cell = tab_('Sign-In Log').getRange(r._row, TABS['Sign-In Log'].indexOf('Actual Hours') + 1);
+  let bad = '';
+  if ((r[IN] && a === null) || (r[OUT] && b === null)) bad = 'Type times like 2:30 PM.';
+  else if (b !== null && (a === null || b < a)) bad = 'Sign-out is before sign-in, or sign-in is missing. Check AM and PM.';
+  if (a !== null) set_('Sign-In Log', r._row, IN, text_(a));
+  if (b !== null) set_('Sign-In Log', r._row, OUT, text_(b));
+  if (p && !r[TYPE]) { set_('Sign-In Log', r._row, TYPE, p.type); set_('Sign-In Log', r._row, 'Staff Type', p.staff); set_('Sign-In Log', r._row, 'Employee ID', p.id); }
+  cell.setValue(bad || b === null || !p || p.type === 'Certificated' ? '' : hours_(p, r, a, b)).setNote(bad).setBackground(bad ? '#fbd9d3' : '#fff2cc');
+}
+
+/* ------------------------------------------------- today on Staff_Directory */
+
+/** Shows a person's day in the yellow columns: first sign-in, last sign-out, total hours. */
+function mirror_(p) {
+  const rows = todayRows_(p.name), last = rows[rows.length - 1];
+  const total = rows.reduce(function (n, r) { return n + Number(r['Actual Hours'] || 0); }, 0);
+  const cells = tab_(DIR).getRange(p.row, COL.timeIn, 1, 3);
+  cells.setValues([[rows.length ? rows[0][IN] : '', last ? last[OUT] : '', total ? Math.round(total * 100) / 100 : '']]);
+  const bad = last ? tab_('Sign-In Log').getRange(last._row, TABS['Sign-In Log'].indexOf('Actual Hours') + 1).getNote() : '';
+  tab_(DIR).getRange(p.row, COL.actual).setNote(bad).setBackground(bad ? '#fbd9d3' : '#fff2cc');
+}
+
+/** Clears yesterday from the yellow columns. Everything in them is already in the log. */
+function newDay_() {
+  const props = PropertiesService.getScriptProperties(), today = today_(), dir = tab_(DIR);
+  if (props.getProperty('boardDay') === today) return;
+  dir.getRange(2, COL.timeIn, dir.getMaxRows() - 1, 3).clearContent().clearNote().setBackground('#fff2cc');
+  props.setProperty('boardDay', today);
+}
+
+/** Today's log rows for one person. Only the most recent rows are read, so this stays fast all year. */
+function todayRows_(name) {
+  const today = today_();
+  return read_('Sign-In Log', 1000).filter(function (r) { return r[NAME] === name && toDay_(r._v['Date']) === today; });
+}
+
+function addLog_(p, time, initials) {
+  const shift = read_('Casual Schedule').filter(function (r) { return r[NAME] === p.name && toDay_(r._v['Date']) === today_(); })[0] || {};
+  const o = { 'Date': date_(today_()), 'Employee ID': p.id, 'Staff Type': p.staff, 'Scheduled Start': shift['Scheduled Start'] || p.start, 'Scheduled End': shift['Scheduled End'] || p.end, 'Initials': initials };
+  o[NAME] = p.name; o[TYPE] = p.type; o[JOB] = shift[JOB] || p.job; o[IN] = time;
+  append_('Sign-In Log', o);
+}
+
+/* ---------------------------------------------------------- daily report */
+
+/** Runs every 10 minutes and does nothing until Daily Report Time. Catches up if Google skipped a day. */
+function tick() {
+  locked_(newDay_);
+  const props = PropertiesService.getScriptProperties(), today = today_();
+  const last = props.getProperty('lastReport') || addDays_(today, -1);
+  if (last >= today) return;
+  const at = minutes_(settings_()['Daily Report Time']), due = at !== null && now_() >= at;
+  let day = addDays_(last, 1);
+  if (day < addDays_(today, -7)) day = addDays_(today, -7);
+  for (; day < today || (day === today && due); day = addDays_(day, 1)) {
+    const mine = locked_(function () {
+      if ((props.getProperty('lastReport') || '') >= day) return false;
+      report_(day, true);
+      props.setProperty('lastReport', day);
+      return true;
+    });
+    if (mine) emailReport_(day);
+  }
+}
+
+/** Adds a day's problems to Review and returns how many. over = the work day has ended. */
+function report_(day, over) {
+  recheck_();
+  const lines = read_('Review').filter(function (r) { return toDay_(r._v['Date']) === day; });
+  const info = day_(day), people = employees_();
+  let added = 0;
+  Object.keys(people).sort().forEach(function (name) {
+    const issue = issue_(people[name], info, over);
+    if (!issue) return;
+    const mine = lines.filter(function (r) { return r[NAME] === name; });
+    if (mine.some(function (r) { return r['Issue'].split(' (')[0] === issue.split(' (')[0]; })) return;
+    const ahead = mine.filter(function (r) { return !r['Issue']; })[0]; // typed in ahead of time by the office
+    if (ahead) { set_('Review', ahead._row, 'Issue', issue); set_('Review', ahead._row, TYPE, people[name].type); set_('Review', ahead._row, 'Staff Type', people[name].staff); return; }
+    const o = { 'Date': date_(day), 'Staff Type': people[name].staff, 'Issue': issue };
+    o[NAME] = name; o[TYPE] = people[name].type;
+    append_('Review', o);
+    added++;
+  });
+  return added;
+}
+
+/** Updates lines nobody has reviewed yet when the log has changed since, such as a late sign-out. */
+function recheck_() {
+  const people = employees_(), days = {}, today = today_();
+  read_('Review').forEach(function (r) {
+    const day = toDay_(r._v['Date']), p = people[r[NAME]];
+    if (!r['Issue'] || r['Review'] || !day || !p) return;
+    const issue = issue_(p, days[day] = days[day] || day_(day), day < today || r['Issue'] !== NO_IN);
+    if (!issue) set_('Review', r._row, 'Review', REVIEW.HERE);
+    else if (issue !== r['Issue']) set_('Review', r._row, 'Issue', issue);
+  });
+}
+
+/** Everything needed to judge one day. */
+function day_(day) {
+  const info = { weekday: new Date(day + 'T12:00:00Z').getUTCDay(), today: day === today_(), log: {}, shifts: {} };
+  const on = function (r) { return toDay_(r._v['Date']) === day; };
+  info.off = read_('Days Off').some(on);
+  read_('Casual Schedule').filter(on).forEach(function (r) { info.shifts[r[NAME]] = r; });
+  read_('Sign-In Log').filter(on).forEach(function (r) { info.log[r[NAME]] = r; }); // last line of the day wins
+  return info;
+}
+
+function issue_(p, info, over) {
+  const row = info.log[p.name], shift = info.shifts[p.name];
+  if (!row) {
+    const due = !!shift || (!info.off && p.days.indexOf(info.weekday) > -1);
+    const start = minutes_((shift && shift['Scheduled Start']) || p.start) || 0;
+    return due && (over || !info.today || now_() >= start) ? NO_IN : '';
+  }
+  if (!over) return '';
+  const out = minutes_(row[OUT]);
+  if (out === null) return p.type === 'Certificated' ? '' : NO_OUT;
+  return early_(p, row, out) ? EARLY + ' (' + text_(out) + ')' : '';
+}
+
 /**
- * How many of the most recent Daily_Log rows to check for a duplicate
- * sign-in. Should comfortably exceed one day's worth of entries.
+ * Whether a sign-out is early. sched is that day's log row or Casual Schedule line (either has
+ * Scheduled End). Certificated staff only sign out when leaving early, so with no End any sign-out counts.
  */
-const RECENT_LOG_ROWS_TO_CHECK = 500;
+function early_(p, sched, out) {
+  const stop = minutes_((sched && sched['Scheduled End']) || p.end);
+  return stop === null ? p.type === 'Certificated' : out < stop - Number(settings_()['Early Leave Minutes'] || 0);
+}
+
+/** Emails the office manager the same lines that are in Review for that day. */
+function emailReport_(day) {
+  const to = settings_()['Office Manager Email'], heads = [NAME, 'Staff Type', 'Issue', 'Review', 'Notes'];
+  const rows = read_('Review').filter(function (r) { return toDay_(r._v['Date']) === day; });
+  const info = day_(day);
+  if (!to || (!rows.length && (info.off || info.weekday % 6 === 0))) return;
+  const row = function (tag, cells) {
+    return '<tr>' + cells.map(function (v) { return '<' + tag + ' style="border:1px solid #cfdadc;padding:6px 10px;text-align:left">' + esc_(v) + '</' + tag + '>'; }).join('') + '</tr>';
+  };
+  const open = rows.filter(function (r) { return !r['Review']; }).length;
+  MailApp.sendEmail({
+    to: to,
+    subject: 'Sign-in report, ' + nice_(day) + ': ' + (open ? open + ' to review' : 'nothing to review'),
+    htmlBody: (rows.length
+      ? '<table style="border-collapse:collapse">' + row('th', heads) + rows.map(function (r) { return row('td', heads.map(function (h) { return r[h]; })); }).join('') + '</table>'
+      : '<p>Everyone is accounted for.</p>') + '<p><a href="' + SpreadsheetApp.getActiveSpreadsheet().getUrl() + '">Open the spreadsheet</a></p>'
+  });
+}
+
+/* ------------------------------------------------------------------ kiosk */
 
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('Keonepoko Elementary - Staff Sign-In Portal')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
-/**
- * One-time setup: creates Staff_Directory, Daily_Log, Leave_Forms, and Daily_Dashboard.
- */
-function setupSpreadsheet() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-  const staffTypeRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList([
-      'Teacher',
-      'Educational Assistant',
-      'Custodian',
-      'Cafeteria',
-      'Clerk',
-      'Administration',
-      'Counselor',
-      'Nurse / Health Aide',
-      'Other'
-    ], true)
-    .setAllowInvalid(false)
-    .build();
-
-  const paperworkRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['Yes', 'No', 'Pending'], true)
-    .setAllowInvalid(false)
-    .build();
-
-  const activeRule = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['Yes', 'No'], true)
-    .setAllowInvalid(false)
-    .build();
-
-  // 1. Staff_Directory
-  let staffSheet = ss.getSheetByName('Staff_Directory');
-  if (!staffSheet) {
-    staffSheet = ss.insertSheet('Staff_Directory');
-    staffSheet.appendRow(['Employee_ID', 'Full_Name', 'Staff_Type', 'Department', 'Email', 'Active', 'Notes']);
-    staffSheet.appendRow(['10010001', 'Maria Santos', 'Teacher', 'Grade 3', 'msantos@school.edu', 'Yes', '']);
-    staffSheet.appendRow(['10020002', 'David Chen', 'Educational Assistant', 'SPED', 'dchen@school.edu', 'Yes', '']);
-    staffSheet.appendRow(['10030003', 'Keoni Patel', 'Administration', 'Front Office', 'kpatel@school.edu', 'Yes', '']);
-    staffSheet.getRange('A1:G1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
-    staffSheet.setFrozenRows(1);
-    staffSheet.getRange('C2:C200').setDataValidation(staffTypeRule);
-    staffSheet.getRange('F2:F200').setDataValidation(activeRule);
-  }
-
-  // 2. Daily_Log
-  let logSheet = ss.getSheetByName('Daily_Log');
-  if (!logSheet) {
-    logSheet = ss.insertSheet('Daily_Log');
-    logSheet.appendRow(['Timestamp', 'Date', 'Time', 'Employee_ID', 'Full_Name', 'Staff_Type', 'Action', 'Initials', 'Reason', 'Notes']);
-    logSheet.getRange('A1:J1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
-    logSheet.setFrozenRows(1);
-    logSheet.getRange('F2:F1000').setDataValidation(staffTypeRule);
-  }
-
-  // 3. Leave_Forms
-  let leaveSheet = ss.getSheetByName('Leave_Forms');
-  if (!leaveSheet) {
-    leaveSheet = ss.insertSheet('Leave_Forms');
-    leaveSheet.appendRow(['Date', 'Employee_ID', 'Full_Name', 'Leave_Type', 'Paperwork_Submitted', 'Notes']);
-    leaveSheet.getRange('A1:F1').setFontWeight('bold').setBackground('#4a0e0e').setFontColor('#f3e5cc');
-    leaveSheet.setFrozenRows(1);
-    leaveSheet.getRange('E2:E500').setDataValidation(paperworkRule);
-  }
-
-  // 4. Daily_Dashboard
-  let dashSheet = ss.getSheetByName('Daily_Dashboard');
-  if (!dashSheet) {
-    dashSheet = ss.insertSheet('Daily_Dashboard');
-    dashSheet.getRange('A1').setValue('Report Date:').setFontWeight('bold');
-    dashSheet.getRange('B1').setFormula('=TODAY()').setNumberFormat('yyyy-mm-dd');
-    dashSheet.getRange('A3:G3').setValues([[
-      'Employee_ID',
-      'Full_Name',
-      'Staff_Type',
-      'Signed In?',
-      'Leave Paperwork Submitted?',
-      'Alert Status',
-      'Notes'
-    ]]).setFontWeight('bold').setBackground('#c5a474').setFontColor('#3a0b0b');
-    dashSheet.setFrozenRows(3);
-
-    for (let r = 4; r <= 100; r++) {
-      const sr = r - 2;
-      dashSheet.getRange(r, 1).setFormula(`=IF(Staff_Directory!A${sr}="","",Staff_Directory!A${sr})`);
-      dashSheet.getRange(r, 2).setFormula(`=IF(A${r}="","",Staff_Directory!B${sr})`);
-      dashSheet.getRange(r, 3).setFormula(`=IF(A${r}="","",Staff_Directory!C${sr})`);
-      dashSheet.getRange(r, 4).setFormula(`=IF(A${r}="","",IF(COUNTIFS(Daily_Log!$B:$B,$B$1,Daily_Log!$D:$D,A${r},Daily_Log!$G:$G,"Sign In")>0,"Yes","No"))`);
-      dashSheet.getRange(r, 5).setFormula(`=IF(A${r}="","",IF(COUNTIFS(Leave_Forms!$A:$A,$B$1,Leave_Forms!$B:$B,A${r},Leave_Forms!$E:$E,"Yes")>0,"Yes",IF(COUNTIFS(Leave_Forms!$A:$A,$B$1,Leave_Forms!$B:$B,A${r},Leave_Forms!$E:$E,"Pending")>0,"Pending","No")))`);
-      dashSheet.getRange(r, 6).setFormula(`=IF(A${r}="","",IF(D${r}="Yes","Present",IF(E${r}="Yes","Absent - Paperwork OK",IF(E${r}="Pending","Absent - Pending","MISSING LEAVE FORM"))))`);
-    }
-
-    dashSheet.getRange('C4:C100').setDataValidation(staffTypeRule);
-    dashSheet.getRange('E4:E100').setDataValidation(paperworkRule);
-
-    const alertRange = dashSheet.getRange('F4:F100');
-    const missingRule = SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('MISSING LEAVE FORM')
-      .setBackground('#fee2e2')
-      .setFontColor('#991b1b')
-      .setBold(true)
-      .setRanges([alertRange])
-      .build();
-    const pendingRule = SpreadsheetApp.newConditionalFormatRule()
-      .whenTextEqualTo('Absent - Pending')
-      .setBackground('#fef3c7')
-      .setFontColor('#92400e')
-      .setBold(true)
-      .setRanges([alertRange])
-      .build();
-    dashSheet.setConditionalFormatRules([missingRule, pendingRule]);
-  }
-}
-
-/**
- * Looks up an employee's full name and staff type by their 8-digit Employee ID.
- */
+/** Kiosk: shows the name for an 8-digit Employee ID, so staff can confirm it is them. */
 function lookupEmployee(empId) {
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const staffSheet = ss.getSheetByName('Staff_Directory');
-    if (!staffSheet) {
-      return { found: false, message: 'Staff_Directory sheet not found.' };
-    }
-    const targetId = String(empId || '').trim();
-    const data = staffSheet.getDataRange().getValues();
-    for (let i = 1; i < data.length; i++) {
-      const rowId = String(data[i][0]).trim();
-      const rowName = String(data[i][1]).trim();
-      const rowStaffType = String(data[i][2]).trim();
-      const rowActive = String(data[i][5]).trim().toLowerCase();
-      if (rowId === targetId && (rowActive === 'yes' || rowActive === 'true' || rowActive === '')) {
-        return { found: true, name: rowName, staffType: rowStaffType };
-      }
-    }
-    return { found: false, message: 'Employee ID not found.' };
+    const p = byId_(empId);
+    return p ? { found: true, name: greet_(p.name) } : { found: false, message: 'Employee ID not found. Please see the office.' };
   } catch (err) {
     return { found: false, message: 'Lookup error: ' + err.message };
   }
 }
 
 /**
- * Called by Index.html when an employee submits Sign In or Early Sign-Out.
+ * Kiosk: records Sign In, Sign Out or Early Sign-Out.
+ * payload = { employeeId, initials, action, reason }. Returns { success, message, needReason }.
  */
 function recordAttendance(payload) {
+  const fail = function (message, extra) { const o = { success: false, message: message }; if (extra) o.needReason = true; return o; };
   try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const staffSheet = ss.getSheetByName('Staff_Directory');
-    const logSheet = ss.getSheetByName('Daily_Log');
+    payload = payload || {};
+    const p = byId_(payload.employeeId);
+    const initials = String(payload.initials || '').trim().toUpperCase().slice(0, 5);
+    const action = ACTIONS.indexOf(payload.action) > -1 ? payload.action : '';
+    const reason = String(payload.reason || '').trim().slice(0, 200);
+    if (!p) return fail('Employee ID not found. Please see the office.');
+    if (!initials) return fail('Please enter your initials.');
+    if (!action) return fail('Please choose Sign In, Sign Out or Early Sign-Out.');
+    if (action === 'Early Sign-Out' && !reason) return fail('Please provide a reason for signing out early.');
 
-    if (!staffSheet || !logSheet) {
-      return { success: false, message: 'Spreadsheet not set up yet. Please run setupSpreadsheet() in Apps Script.' };
-    }
+    return locked_(function () {
+      newDay_();
+      const row = todayRows_(p.name).pop(), inNow = !!row && !row[OUT];
+      const now = now_(), time = text_(now), who = greet_(p.name);
 
-    const empId = String(payload.employeeId || '').trim();
-    const initials = String(payload.initials || '').trim().toUpperCase();
-    const action = payload.action === 'Early Sign-Out' ? 'Early Sign-Out' : 'Sign In';
-    const reason = action === 'Early Sign-Out' ? String(payload.reason || '').trim() : '';
-
-    if (!empId || !initials) {
-      return { success: false, message: 'Employee ID and initials are required.' };
-    }
-    if (action === 'Early Sign-Out' && !reason) {
-      return { success: false, message: 'Please provide a reason for signing out early.' };
-    }
-
-    const staffData = staffSheet.getDataRange().getValues();
-    let matchedName = null;
-    let matchedStaffType = '';
-    for (let i = 1; i < staffData.length; i++) {
-      const rowId = String(staffData[i][0]).trim();
-      const rowName = String(staffData[i][1]).trim();
-      const rowStaffType = String(staffData[i][2]).trim();
-      const rowActive = String(staffData[i][5]).trim().toLowerCase();
-      if (rowId === empId && (rowActive === 'yes' || rowActive === 'true' || rowActive === '')) {
-        matchedName = rowName;
-        matchedStaffType = rowStaffType;
-        break;
+      if (action === 'Sign In') {
+        if (inNow) return fail(who + ', you are already signed in (since ' + row[IN] + '). To leave, use Sign Out or Early Sign-Out.');
+        addLog_(p, time, initials);
+        mirror_(p);
+        return { success: true, message: 'Sign In recorded for ' + who + ' at ' + time + '.' };
       }
-    }
 
-    if (!matchedName) {
-      return { success: false, message: 'Employee ID "' + empId + '" was not found in the active Staff Directory.' };
-    }
-
-    const now = new Date();
-    const tz = ss.getSpreadsheetTimeZone() || 'Pacific/Honolulu';
-    const dateStr = Utilities.formatDate(now, tz, 'yyyy-MM-dd');
-    const timeStr = Utilities.formatDate(now, tz, 'h:mm:ss a');
-
-    if (action === 'Sign In') {
-      // Only scan the most recent rows: new entries are always appended at the
-      // bottom, so today's sign-ins are near the end. This keeps sign-in fast
-      // even after the log has grown to thousands of rows.
-      const lastRow = logSheet.getLastRow();
-      const startRow = Math.max(2, lastRow - RECENT_LOG_ROWS_TO_CHECK + 1);
-      const numRows = lastRow - startRow + 1;
-      const logData = numRows > 0
-        ? logSheet.getRange(startRow, 1, numRows, 7).getValues()
-        : [];
-      for (let j = 0; j < logData.length; j++) {
-        const rawDate = logData[j][1];
-        if (!rawDate) continue;
-        const logDate = rawDate instanceof Date
-          ? Utilities.formatDate(rawDate, tz, 'yyyy-MM-dd')
-          : String(rawDate).trim();
-        const logId = String(logData[j][3]).trim();
-        const logAction = String(logData[j][6]).trim();
-        if (logDate === dateStr && logId === empId && logAction === 'Sign In') {
-          return { success: false, message: matchedName + ', you have already signed in today.' };
-        }
+      if (!inNow) {
+        return fail(row ? who + ', you already signed out at ' + row[OUT] + '.' : who + ', you have not signed in today. Please use Sign In first, or see the office.');
       }
-    }
-
-    logSheet.appendRow([now, dateStr, timeStr, empId, matchedName, matchedStaffType, action, initials, reason, '']);
-
-    return {
-      success: true,
-      message: action + ' recorded for ' + matchedName + ' at ' + timeStr + ' (Initials: ' + initials + ').'
-    };
+      const early = early_(p, row, now);
+      if (action === 'Sign Out' && early) {
+        return fail('This is before your scheduled end time. Please use Early Sign-Out and choose a reason.', true);
+      }
+      set_('Sign-In Log', row._row, OUT, time);
+      if (p.type !== 'Certificated') set_('Sign-In Log', row._row, 'Actual Hours', hours_(p, row, minutes_(row[IN]), now));
+      set_('Sign-In Log', row._row, 'Initials', row['Initials'] ? row['Initials'] + ' / ' + initials : initials);
+      if (action === 'Early Sign-Out') set_('Sign-In Log', row._row, 'Notes', (row['Notes'] ? row['Notes'] + '; ' : '') + 'Early: ' + reason);
+      mirror_(p);
+      return {
+        success: true,
+        message: action + ' recorded for ' + who + ' at ' + time + '.' + (early ? ' Please turn in a leave form at the office.' : '')
+      };
+    });
   } catch (err) {
-    return { success: false, message: 'Server error: ' + err.message };
+    return fail(err.message);
   }
 }
+
+/** Finds an active person by Employee ID, ignoring formatting and leading zeros. */
+function byId_(empId) {
+  const key = String(empId || '').replace(/\D/g, '').replace(/^0+/, '');
+  if (!key) return null;
+  const people = employees_();
+  const name = Object.keys(people).filter(function (n) { return people[n].id.replace(/^0+/, '') === key; })[0];
+  return name ? people[name] : null;
+}
+
+/** 'Santos, Maria' to 'Maria Santos'. Names already written 'First Last' are left alone. */
+function greet_(name) {
+  const m = /^([^,]+),\s*(.+)$/.exec(name);
+  return m ? m[2] + ' ' + m[1] : name;
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+function tab_(name) { return SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name); }
+function column_(name, head) { const sh = tab_(name); return sh.getRange(2, TABS[name].indexOf(head) + 1, sh.getMaxRows() - 1, 1); }
+function rule_() { return SpreadsheetApp.newDataValidation(); }
+function list_(values) { return rule_().requireValueInList(values, true).setAllowInvalid(false).build(); }
+function color_(name, head, value, color) {
+  return SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo(value).setBackground(color).setRanges([column_(name, head)]).build();
+}
+
+/** Rows keyed by header, as displayed. ._v holds raw values, ._row the row number. tail = only the last N rows. */
+function read_(name, tail) {
+  const sh = tab_(name), last = sh.getLastRow(), heads = TABS[name];
+  if (last < 2) return [];
+  const first = tail ? Math.max(2, last - tail + 1) : 2;
+  const range = sh.getRange(first, 1, last - first + 1, heads.length), shown = range.getDisplayValues(), raw = range.getValues();
+  return shown.map(function (r, i) {
+    const o = { _row: first + i, _v: {} };
+    heads.forEach(function (h, c) { o[h] = r[c].trim(); o._v[h] = raw[i][c]; });
+    return o;
+  });
+}
+
+function append_(name, o) { tab_(name).appendRow(TABS[name].map(function (h) { return h in o ? o[h] : ''; })); }
+function set_(name, row, head, value) { tab_(name).getRange(row, TABS[name].indexOf(head) + 1).setValue(value); }
+
+/** Everyone on Staff_Directory with a name, unless Active is No. all = include them anyway. */
+function employees_(all) {
+  const sh = tab_(DIR), last = sh.getLastRow(), o = {};
+  if (last < 2) return o;
+  sh.getRange(2, 1, last - 1, COL.notes).getDisplayValues().forEach(function (r, i) {
+    const v = function (c) { return r[c - 1].trim(); };
+    if (!v(COL.name) || (!all && /^no$/i.test(v(COL.active)))) return;
+    o[v(COL.name)] = {
+      row: i + 2, id: v(COL.id).replace(/\D/g, ''), name: v(COL.name), email: v(COL.email), type: v(COL.type), staff: v(COL.staff), days: days_(v(COL.days)),
+      start: v(COL.start), end: v(COL.end), hours: Number(v(COL.hours)) || 0, job: v(COL.job), typedIn: v(COL.timeIn), typedOut: v(COL.timeOut), typedHours: v(COL.actual)
+    };
+  });
+  return o;
+}
+
+/** 'Mon - Fri' or 'Mon, Wed, Fri' to weekday numbers. */
+function days_(text) {
+  const names = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], out = [];
+  const find = /(sun|mon|tue|wed|thu|fri|sat)[a-z]*\.?(?:\s*(?:-|\u2013|to)\s*(sun|mon|tue|wed|thu|fri|sat))?/g;
+  let m;
+  while ((m = find.exec(text.toLowerCase()))) {
+    for (let d = names.indexOf(m[1]), end = names.indexOf(m[2] || m[1]); ; d = (d + 1) % 7) { out.push(d); if (d === end) break; }
+  }
+  return out;
+}
+
+function settings_() {
+  const o = {};
+  read_('Settings').forEach(function (r) { o[r['Setting']] = r['Value']; });
+  return o;
+}
+
+function locked_(fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('The system is busy. Please try again.');
+  try { const out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
+}
+
+function esc_(s) { return String(s).replace(/[&<>"]/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+
+/**
+ * Hours worked, less the unpaid break built into the person's schedule.
+ * sched is the log row, whose Scheduled Start and End come from Casual Schedule or the directory.
+ */
+function hours_(p, sched, a, b) {
+  const start = minutes_(sched['Scheduled Start'] || p.start), end = minutes_(sched['Scheduled End'] || p.end);
+  const after = Number(settings_()['Deduct Break After Hours'] || 0) * 60;
+  const pause = start !== null && end !== null && p.hours ? Math.max(0, Math.round(end - start - p.hours * 60)) : 0;
+  const worked = b - a;
+  return Math.round((after && worked >= after ? worked - pause : worked) / 60 * 100) / 100;
+}
+function now_() { return minutes_(Utilities.formatDate(new Date(), TZ, 'HH:mm')); }
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+function date_(day) { return Utilities.parseDate(day, TZ, 'yyyy-MM-dd'); }
+function nice_(day) { return Utilities.formatDate(date_(day), TZ, 'EEE, MMM d'); }
+function addDays_(day, n) { return new Date(new Date(day + 'T12:00:00Z').getTime() + n * 86400000).toISOString().slice(0, 10); }
+function toDay_(v) { return Object.prototype.toString.call(v) === '[object Date]' ? Utilities.formatDate(v, TZ, 'yyyy-MM-dd') : ''; }
+
+/** '7:30 AM' or '14:30' to minutes after midnight, or null. */
+function minutes_(t) {
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M?)?$/i.exec(String(t || '').trim());
+  if (!m) return null;
+  const h = m[3] ? Number(m[1]) % 12 + (/p/i.test(m[3]) ? 12 : 0) : Number(m[1]);
+  return h < 24 && Number(m[2]) < 60 ? h * 60 + Number(m[2]) : null;
+}
+/** Minutes after midnight to '7:30 AM'. */
+function text_(n) { return (Math.floor(n / 60) % 12 || 12) + ':' + ('0' + n % 60).slice(-2) + (n < 720 ? ' AM' : ' PM'); }
