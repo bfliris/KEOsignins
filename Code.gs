@@ -4,6 +4,12 @@
  * 2. Deploy as a Web App (Execute as: Me, Who has access: Anyone / Domain).
  */
 
+/**
+ * How many of the most recent Daily_Log rows to check for a duplicate
+ * sign-in. Should comfortably exceed one day's worth of entries.
+ */
+const RECENT_LOG_ROWS_TO_CHECK = 500;
+
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('Keonepoko Elementary - Staff Sign-In Portal')
@@ -201,8 +207,16 @@ function recordAttendance(payload) {
     const timeStr = Utilities.formatDate(now, tz, 'h:mm:ss a');
 
     if (action === 'Sign In') {
-      const logData = logSheet.getDataRange().getValues();
-      for (let j = 1; j < logData.length; j++) {
+      // Only scan the most recent rows: new entries are always appended at the
+      // bottom, so today's sign-ins are near the end. This keeps sign-in fast
+      // even after the log has grown to thousands of rows.
+      const lastRow = logSheet.getLastRow();
+      const startRow = Math.max(2, lastRow - RECENT_LOG_ROWS_TO_CHECK + 1);
+      const numRows = lastRow - startRow + 1;
+      const logData = numRows > 0
+        ? logSheet.getRange(startRow, 1, numRows, 7).getValues()
+        : [];
+      for (let j = 0; j < logData.length; j++) {
         const rawDate = logData[j][1];
         if (!rawDate) continue;
         const logDate = rawDate instanceof Date

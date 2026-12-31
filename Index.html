@@ -354,12 +354,15 @@
             .withSuccessHandler((res) => {
               submitBtn.disabled = false;
               submitBtnText.textContent = currentMode === 'Sign In' ? 'Sign In Now' : 'Submit Early Sign-Out';
-              showFeedback(res.success, res.message);
               if (res.success) {
                 form.reset();
                 lookupStatus.classList.add('hidden');
                 reasonOther.classList.add('hidden');
+                // Shared terminal: return to Sign In mode for the next person.
+                // (setMode hides the feedback box, so show feedback after it.)
+                setMode('Sign In');
               }
+              showFeedback(res.success, res.message);
             })
             .withFailureHandler((err) => {
               submitBtn.disabled = false;
@@ -377,10 +380,12 @@
               return;
             }
             const timeStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-            showFeedback(true, `${currentMode} recorded for ${name} at ${timeStr} (Initials: ${initials}).`);
+            const recordedMode = currentMode;
             form.reset();
             lookupStatus.classList.add('hidden');
             reasonOther.classList.add('hidden');
+            setMode('Sign In');
+            showFeedback(true, `${recordedMode} recorded for ${name} at ${timeStr} (Initials: ${initials}).`);
           }, 350);
         }
       });
