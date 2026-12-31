@@ -66,6 +66,7 @@ class Sheet {
   setFrozenRows() { return this; }
   setColumnWidth() { return this; }
   setConditionalFormatRules() { return this; }
+  protect() { const o = { setDescription: (d) => { this.protection = { description: d }; return o; }, setWarningOnly: (w) => { this.protection.warningOnly = w; return o; } }; return o; }
 }
 
 class Range {
