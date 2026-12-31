@@ -5,10 +5,12 @@
 const assert = require('assert');
 const { load, at } = require('./sim');
 
-const HEAD = ['Employee ID', 'Full Name (Last, First)', 'Email', 'Employment Type', 'Staff Type', 'Scheduled Days', 'Scheduled Start', 'Scheduled End',
-  'Scheduled Hours', 'T-SEAS JOB#', 'Actual Sign-Out', 'Actual Sign-Out', 'Actual Hours', 'Active', 'Notes'];
+// The office's real column order (from its header row); "Actual Sign-Out" appears twice until setup renames J.
+const HEAD = ['Employee ID', 'Full Name (Last, First)', 'Employment Type', 'Staff Type', 'Scheduled Days', 'Scheduled Start', 'Scheduled End',
+  'Scheduled Hours', 'T-SEAS JOB#', 'Actual Sign-Out', 'Actual Sign-Out', 'Actual Hours', 'Email', 'Active', 'Notes'];
+const mail = (name) => (name ? name.split(',')[0].toLowerCase() + '@example.org' : '');
 const row = (id, name, type, staff, days, start, end, hours, extra) =>
-  [id, name, name ? name.split(',')[0].toLowerCase() + '@example.org' : '', type, staff, days, start, end, hours, (extra && extra.job) || '', '', '', '', (extra && extra.active) || '', ''];
+  [id, name, type, staff, days, start, end, hours, (extra && extra.job) || '', '', '', '', mail(name), (extra && extra.active) || '', ''];
 const PEOPLE = [
   HEAD,
   row('10010001', 'Santos, Maria', 'Certificated', 'Teacher', 'Mon - Fri', '7:45 AM', '2:45 PM', '7'),
@@ -43,7 +45,7 @@ const H = { log: ['Date', 'Employee ID', 'Name', 'Type', 'Staff', 'SchedStart', 
 const obj = (heads, r) => Object.fromEntries(heads.map((h, i) => [h, r[i]]));
 const log = (t, who) => rowsOf(t, 'Sign-In Log').map((r) => obj(H.log, r)).filter((r) => !who || r.Name === who);
 const review = (t, who) => rowsOf(t, 'Review').map((r) => obj(H.rev, r)).filter((r) => !who || r.Name === who);
-const dirRow = (t, who) => { const r = rowsOf(t, 'Staff_Directory').find((x) => x[1] === who); return { job: r[9], in: r[10], out: r[11], hours: r[12] }; };
+const dirRow = (t, who) => { const r = rowsOf(t, 'Staff_Directory').find((x) => x[1] === who); return { job: r[8], in: r[9], out: r[10], hours: r[11], email: r[12] }; };
 const punch = (t, id, action, reason) => t.gs.recordAttendance({ employeeId: id, initials: 'XX', action, reason: reason || '' });
 const edit = (t, sheet, r, c, v) => { const rg = tab(t, sheet).getRange(r, c); rg.setValue(v); t.gs.onEdit({ range: rg }); };
 const dirLine = (t, who) => rowsOf(t, 'Staff_Directory').findIndex((x) => x[1] === who) + 2;
@@ -73,7 +75,7 @@ test('Casual with no schedule: 8-10 AM and 11 AM-12:30 PM = 2 log rows, 3.5 hour
   at('2027-01-04', '11:00 AM'); assert.ok(punch(t, '10040004', 'Sign In').success);
   at('2027-01-04', '12:30 PM'); assert.ok(punch(t, '10040004', 'Sign Out').success);
   assert.strictEqual(log(t, 'Ito, Ken').length, 2);
-  assert.deepStrictEqual(dirRow(t, 'Ito, Ken'), { job: '', in: '8:00 am', out: '12:30 pm', hours: '3.5' });
+  assert.deepStrictEqual(dirRow(t, 'Ito, Ken'), { job: '', in: '8:00 am', out: '12:30 pm', hours: '3.5', email: 'ito@example.org' });
 });
 
 test('Teacher leaves at 11:40 AM: Sign Out asks for Early Sign-Out; Early Sign-Out reminds about the leave form; Review says Left early (11:40 AM)', () => {
@@ -106,10 +108,10 @@ test('Hourly person never signs out = No sign-out; typing the time closes the li
   assert.strictEqual(review(t, 'Akana, Pua')[0].Issue, 'No sign-out');
   assert.strictEqual(review(t, 'Lee, Bo')[0].Issue, 'No sign-out');
   at('2027-01-04', '5:05 PM');
-  edit(t, 'Staff_Directory', dirLine(t, 'Akana, Pua'), 12, '3:30 PM');
+  edit(t, 'Staff_Directory', dirLine(t, 'Akana, Pua'), 11, '3:30 PM');
   assert.strictEqual(review(t, 'Akana, Pua')[0].Review, 'Was here');
   assert.strictEqual(log(t, 'Akana, Pua')[0].Out, '3:30 PM');
-  edit(t, 'Staff_Directory', dirLine(t, 'Lee, Bo'), 12, '1:00 PM');
+  edit(t, 'Staff_Directory', dirLine(t, 'Lee, Bo'), 11, '1:00 PM');
   assert.strictEqual(review(t, 'Lee, Bo')[0].Review, 'Was here', 'no scheduled end, so not early');
   // a past day corrected in the log
   at('2027-01-05', '7:00 AM'); punch(t, '10050005', 'Sign In');
@@ -127,11 +129,11 @@ test('Sign-out typed as "2:00" after a 7:00 AM sign-in = note to check AM and PM
   at('2027-01-04', '7:00 AM'); punch(t, '10050005', 'Sign In');
   at('2027-01-04', '3:40 PM');
   const r = dirLine(t, 'Akana, Pua');
-  edit(t, 'Staff_Directory', r, 12, '2:00');
+  edit(t, 'Staff_Directory', r, 11, '2:00');
   const sh = tab(t, 'Sign-In Log');
   assert.strictEqual(log(t, 'Akana, Pua')[0].Hours, '');
   assert.ok(/AM and PM/.test(sh.getRange(2, 11).getNote()), sh.getRange(2, 11).getNote());
-  assert.ok(/AM and PM/.test(tab(t, 'Staff_Directory').getRange(r, 13).getNote()));
+  assert.ok(/AM and PM/.test(tab(t, 'Staff_Directory').getRange(r, 12).getNote()));
 });
 
 test('Signs in after an early report listed them as missing = that unreviewed line becomes Was here', () => {
@@ -188,7 +190,7 @@ test('New day starts = K:M clear, log unchanged, job numbers unchanged', () => {
   at('2027-01-04', '4:30 PM'); punch(t, '10020002', 'Sign Out');
   const before = JSON.stringify(log(t));
   at('2027-01-05', '12:10 AM'); t.gs.tick();
-  assert.deepStrictEqual(dirRow(t, 'Chen, David'), { job: 'J-200', in: '', out: '', hours: '' });
+  assert.deepStrictEqual(dirRow(t, 'Chen, David'), { job: 'J-200', in: '', out: '', hours: '', email: 'chen@example.org' });
   assert.strictEqual(JSON.stringify(log(t)), before);
   assert.strictEqual(log(t, 'Chen, David')[0].Job, 'J-200');
 });
@@ -209,7 +211,7 @@ test('Setup runs twice = no duplicate tabs, settings or triggers', () => {
   assert.deepStrictEqual(names, ['Staff_Directory', 'Sign-In Log', 'Review', 'Casual Schedule', 'Days Off', 'Settings']);
   assert.strictEqual(rowsOf(t, 'Settings').length, 6);
   assert.strictEqual(t.env.triggers.length, 1);
-  assert.strictEqual(tab(t, 'Staff_Directory').getRange(1, 11).getDisplayValues()[0][0], 'Actual Sign-In');
+  assert.deepStrictEqual(tab(t, 'Staff_Directory').getRange(1, 10, 1, 2).getDisplayValues()[0], ['Actual Sign-In', 'Actual Sign-Out']);
 });
 
 /* ---------------------------------------------------- kiosk and merge extras */
@@ -275,8 +277,32 @@ test('Casual Schedule makes a casual person expected, and their shift times are 
 
 test('Setup refuses a directory that is not the office\'s 15-column one', () => {
   const t = load([['Employee_ID', 'Full_Name', 'Staff_Type', 'Department', 'Email', 'Active', 'Notes'], ['10010001', 'Maria Santos', 'Teacher', 'Grade 3', 'm@x', 'Yes', '']]);
-  assert.throws(() => t.gs.menuSetup(), /15-column/);
+  assert.throws(() => t.gs.menuSetup(), /columns have moved/);
   assert.strictEqual(t.ss.getSheets().length, 1);
+});
+
+test('Emails in column M survive sign-in, sign-out, office edits and a new day', () => {
+  const t = fresh();
+  at('2027-01-04', '8:00 AM'); punch(t, '10020002', 'Sign In');
+  assert.strictEqual(dirRow(t, 'Chen, David').email, 'chen@example.org');
+  at('2027-01-04', '4:30 PM'); punch(t, '10020002', 'Sign Out');
+  edit(t, 'Staff_Directory', dirLine(t, 'Akana, Pua'), 11, '3:30 PM');
+  at('2027-01-05', '12:10 AM'); t.gs.tick();
+  rowsOf(t, 'Staff_Directory').forEach((r) => assert.strictEqual(r[12], mail(r[1]), r[1]));
+});
+
+test('If a column moves later, the kiosk and the nightly reset stop instead of overwriting', () => {
+  const t = fresh();
+  const dir = tab(t, 'Staff_Directory');
+  dir.getRange(1, 13).setValue('Actual Hours'); dir.getRange(1, 12).setValue('Email'); // someone swaps L and M
+  const before = JSON.stringify(rowsOf(t, 'Staff_Directory'));
+  at('2027-01-04', '8:00 AM');
+  const r = punch(t, '10020002', 'Sign In');
+  assert.ok(!r.success && /columns have moved/.test(r.message), r.message);
+  assert.strictEqual(log(t).length, 0);
+  at('2027-01-05', '12:10 AM');
+  assert.throws(() => t.gs.tick(), /columns have moved/);
+  assert.strictEqual(JSON.stringify(rowsOf(t, 'Staff_Directory')), before);
 });
 
 console.log(results.join('\n'));

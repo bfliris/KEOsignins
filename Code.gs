@@ -14,9 +14,13 @@
 
 const TZ = 'Pacific/Honolulu';
 
-// The office's own tab, read by position. Only sign-in, sign-out and hours are ever written to.
+// The office's own tab, read by position. Only sign-in, sign-out and hours (J:L) are ever written to.
 const DIR = 'Staff_Directory';
-const COL = { id: 1, name: 2, email: 3, type: 4, staff: 5, days: 6, start: 7, end: 8, hours: 9, job: 10, timeIn: 11, timeOut: 12, actual: 13, active: 14, notes: 15 };
+const COL = { id: 1, name: 2, type: 3, staff: 4, days: 5, start: 6, end: 7, hours: 8, job: 9, timeIn: 10, timeOut: 11, actual: 12, email: 13, active: 14, notes: 15 };
+// What row 1 must say in each column, A to O. Checked before the script reads or writes the tab,
+// so a moved column stops the script instead of overwriting the office's data.
+const DIR_HEADS = [/employee id/i, /name/i, /employment/i, /staff type/i, /days/i, /start/i, /end/i, /hours/i, /job/i,
+  /actual sign/i, /actual sign/i, /actual hours/i, /e-?mail/i, /active/i, /notes/i];
 
 const NAME = 'Full Name (Last, First)', TYPE = 'Employment Type', IN = 'Actual Sign-In', OUT = 'Actual Sign-Out', JOB = 'T-SEAS JOB#';
 const TABS = {
@@ -38,17 +42,16 @@ function setup_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const dir = tab_(DIR);
   if (!dir) throw new Error('This spreadsheet needs the office\'s Staff_Directory tab first.');
-  if (dir.getLastColumn() < COL.notes) {
-    throw new Error('Staff_Directory has ' + dir.getLastColumn() + ' columns. This needs the office\'s 15-column Staff_Directory (Employee ID through Notes).');
-  }
+  checkDir_();
   Object.keys(TABS).forEach(function (n) {
     if (tab_(n) && tab_(n).getRange(1, 1, 1, TABS[n].length).getDisplayValues()[0].join() !== TABS[n].join()) {
       throw new Error('The "' + n + '" tab is from an older version. Delete or rename it, then run setup again.');
     }
   });
   ss.setSpreadsheetTimeZone(TZ);
-  dir.getRange(1, COL.timeIn).setValue(IN); // was a second "Actual Sign-Out"
+  dir.getRange(1, COL.timeIn, 1, 2).setValues([[IN, OUT]]); // the office's file has "Actual Sign-Out" twice
   dir.getRange(2, COL.timeIn, dir.getMaxRows() - 1, 2).setNumberFormat('h:mm am/pm');
+  dir.getRange(2, COL.actual, dir.getMaxRows() - 1, 1).setNumberFormat('0.00');
 
   const isNew = !tab_('Review');
   Object.keys(TABS).forEach(function (name) {
@@ -234,6 +237,7 @@ function mirror_(p) {
 function newDay_() {
   const props = PropertiesService.getScriptProperties(), today = today_(), dir = tab_(DIR);
   if (props.getProperty('boardDay') === today) return;
+  checkDir_();
   dir.getRange(2, COL.timeIn, dir.getMaxRows() - 1, 3).clearContent().clearNote().setBackground('#fff2cc');
   props.setProperty('boardDay', today);
 }
@@ -470,6 +474,7 @@ function set_(name, row, head, value) { tab_(name).getRange(row, TABS[name].inde
 
 /** Everyone on Staff_Directory with a name, unless Active is No. all = include them anyway. */
 function employees_(all) {
+  checkDir_();
   const sh = tab_(DIR), last = sh.getLastRow(), o = {};
   if (last < 2) return o;
   sh.getRange(2, 1, last - 1, COL.notes).getDisplayValues().forEach(function (r, i) {
@@ -481,6 +486,18 @@ function employees_(all) {
     };
   });
   return o;
+}
+
+/** Stops with a plain message if Staff_Directory's columns are not where this script expects them. */
+function checkDir_() {
+  const sh = tab_(DIR);
+  if (!sh) throw new Error('This spreadsheet needs the office\'s Staff_Directory tab.');
+  const heads = sh.getRange(1, 1, 1, DIR_HEADS.length).getDisplayValues()[0];
+  const wrong = DIR_HEADS.map(function (re, i) { return re.test(heads[i]) ? '' : String.fromCharCode(65 + i) + ' is "' + heads[i] + '"'; }).filter(String);
+  if (wrong.length) {
+    throw new Error('Staff_Directory\'s columns have moved, so nothing was changed. Expected A to O: Employee ID, Full Name, Employment Type, Staff Type, ' +
+      'Scheduled Days, Scheduled Start, Scheduled End, Scheduled Hours, T-SEAS JOB#, Actual Sign-In, Actual Sign-Out, Actual Hours, Email, Active, Notes. Found: ' + wrong.join('; ') + '.');
+  }
 }
 
 /** 'Mon - Fri' or 'Mon, Wed, Fri' to weekday numbers. */

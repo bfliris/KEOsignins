@@ -21,7 +21,7 @@
 
 | Behavior | Version A | Version B | Keep | Why |
 |---|---|---|---|---|
-| Staff directory | `Staff_Directory`, created by setup with 7 columns: Employee_ID, Full_Name, Staff_Type, Department, Email, Active, Notes. It holds 3 sample people. | Uses the office's existing 15-column `Staff_Directory` (A–O), read by position. Setup only renames K to "Actual Sign-In" and formats K:L. | B | Requirement: the office manager changes nothing and the 15 columns stay in order. A's layout does not match her file. |
+| Staff directory | `Staff_Directory`, created by setup with 7 columns: Employee_ID, Full_Name, Staff_Type, Department, Email, Active, Notes. It holds 3 sample people. | Uses the office's existing 15-column `Staff_Directory` (A–O), read by position. Setup only renames the sign-in column and formats J:L. (See the column order correction below.) | B | Requirement: the office manager changes nothing and the 15 columns stay in order. A's layout does not match her file. |
 | Who someone is | Employee ID (8 digits) | Full name (column B) | **User's call** | B's known limit: renaming someone disconnects their history. A's ID key avoids that. Switching B to ID is possible but touches every tab. |
 | Employment types | One "Staff_Type" list (Teacher, EA, Custodian, …). No employment type. | Column D: Certificated, Classified or Casual, which drives the rules. Column E Staff Type is copied through. | B | Requirement: three employee types. |
 | Schedules | None. Everyone is expected every weekday. | Scheduled Days, Start, End and Hours on the directory, plus a `Casual Schedule` tab | B | Casual and part-week staff would be falsely reported missing under A. |
@@ -82,14 +82,29 @@ The other known limits in B (`onEdit` without a lock, midday leave-and-return, t
 
 - **Kiosk:** B's `kioskStart`, `kioskCheck`, `kioskPunch` and the 4-digit code check are removed. Two functions replace them: `lookupEmployee(id)`, which returns the name as "First Last", and `recordAttendance({employeeId, initials, action, reason})`. Both find people by Employee ID, ignoring leading zeros, because a directory ID stored as a number loses them. The log still keys on name, as in B.
 - **Sign-In Log:** gains an **Initials** column (sign-in / sign-out initials). An early sign-out reason goes into Notes as "Early: reason".
-- **Setup:** `setup` is now `setup_`, run from the menu item **Staff Sign-In > Set up / repair**, so the kiosk page can't call it. It refuses a `Staff_Directory` with fewer than 15 columns, such as A's 7-column sample.
+- **Setup:** `setup` is now `setup_`, run from the menu item **Staff Sign-In > Set up / repair**, so the kiosk page can't call it. It refuses a `Staff_Directory` whose headers are not in the expected order, such as A's 7-column sample.
 - **Settings:** "School Name" is removed because the Keonepoko page has the name built in. The email message says Aloha and Mahalo.
 - **Hours:** the break is worked out from that day's scheduled start and end in the log, which come from Casual Schedule when there is a line there.
 - **Removed from A:** `MissingSignInLogger.gs`, the dashboard, `Leave_Forms`, `Daily_Log`, `Missing_Sign_In_Log`, the 9 AM trigger and individual emails.
 
+## Correction: the office's real column order
+
+RECONCILE.md described the directory with Email in column C. The office's real header row has Email in **column M**:
+
+| A | B | C | D | E | F | G | H | I | J | K | L | M | N | O |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Employee ID | Full Name (Last, First) | Employment Type | Staff Type | Scheduled Days | Scheduled Start | Scheduled End | Scheduled Hours | T-SEAS JOB# | Actual Sign-In | Actual Sign-Out | Actual Hours | Email | Active | Notes |
+
+**What went wrong.** The first launch used B's positions. Each sign-in blanked that person's email in M, and the start-of-day reset would have cleared all of M. Every other field was read one column off: employment type, schedules, job number. Setup had also renamed K instead of J.
+
+**What changed:**
+- `COL` now matches the real order.
+- Setup sets J to "Actual Sign-In" and K to "Actual Sign-Out", formats L as hours, and leaves M alone.
+- `checkDir_` checks row 1, A to O, before the script reads or writes the directory. If a column moves, the kiosk, the reset and setup stop with a message instead of overwriting data.
+
 ## Testing
 
-`node test/scenarios.js` runs `Code.gs` against a simulated spreadsheet (`test/sim.js`) with sample people only. Results: 21 of 21 pass. That covers all 14 scenarios in RECONCILE.md plus kiosk, email and setup checks. Breaking the code on purpose (break deduction, early-sign-out redirect, duplicate sign-in) makes tests fail, so they do check behavior. The kiosk page was also driven in a browser with a stand-in server: the Sign Out tab, the redirect to Early Sign-Out with ID and initials kept, and the reset to Sign In.
+`node test/scenarios.js` runs `Code.gs` against a simulated spreadsheet (`test/sim.js`) with sample people only. Results: 23 of 23 pass. That covers all 14 scenarios in RECONCILE.md plus kiosk, email and setup checks. Two tests guard column M: emails survive a sign-in and a new day, and a moved column stops the script. Breaking the code on purpose (break deduction, early-sign-out redirect, duplicate sign-in) makes tests fail, so they do check behavior. The kiosk page was also driven in a browser with a stand-in server: the Sign Out tab, the redirect to Early Sign-Out with ID and initials kept, and the reset to Sign In.
 
 **Not yet confirmed in a real Google account:** authorization, the menu, the 10-minute trigger, `onEdit`, dropdowns, the web app opened from a different school account, the Gmail link, and how Sheets displays typed times in K:L.
 
