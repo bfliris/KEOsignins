@@ -265,6 +265,40 @@ test('Unexpected absence sets Paperwork to Needed; the email menu BCCs them, and
   assert.strictEqual(review(t, 'Chen, David')[0].Paperwork, '');
 });
 
+test('Paperwork email includes the absence date: one BCC draft per date, all dates for someone absent twice', () => {
+  const t = fresh();
+  at('2027-01-04', '5:00 PM'); t.gs.tick(); // Mon: everyone missing
+  at('2027-01-05', '8:00 AM'); ['10010001', '10020002', '00030003', '10080008'].forEach((id) => punch(t, id, 'Sign In'));
+  at('2027-01-05', '5:00 PM'); t.gs.tick(); // Tue: only Akana missing
+  const mark = (who, day) => edit(t, 'Review', rowsOf(t, 'Review').findIndex((r) => r[1] === who && r[0].includes(day)) + 2, 6, 'Unexpected absence');
+  mark('Chen, David', '1/4'); mark('Kahale, Lani', '1/4'); mark('Akana, Pua', '1/4'); mark('Akana, Pua', '1/5');
+  t.gs.menuEmail();
+  const html = t.env.dialogs[0].html;
+  const drafts = [...html.matchAll(/href="([^"]+)"/g)].map((m) => {
+    const q = new URLSearchParams(m[1].replace(/&#38;/g, '&').split('?')[1]);
+    return { bcc: q.get('bcc'), body: q.get('body') };
+  });
+  assert.strictEqual(drafts.length, 2);
+  const one = drafts.find((d) => d.bcc.includes('chen'));
+  assert.strictEqual(one.bcc, 'chen@example.org,kahale@example.org');
+  assert.ok(one.body.includes('early departure on Mon, Jan 4. Please'), one.body);
+  const two = drafts.find((d) => d.bcc.includes('akana'));
+  assert.strictEqual(two.bcc, 'akana@example.org');
+  assert.ok(two.body.includes('on Mon, Jan 4 and Tue, Jan 5.'), two.body);
+  assert.ok(!/\{dates\}/.test(two.body));
+});
+
+test('An older Email Message without {dates} still gets the date, on its own line after the greeting', () => {
+  const t = fresh();
+  const st = tab(t, 'Settings'), line = rowsOf(t, 'Settings').findIndex((r) => r[0] === 'Email Message') + 2;
+  st.getRange(line, 2).setValue('Aloha,\n\nPlease turn in your leave form.\n\nMahalo');
+  at('2027-01-04', '5:00 PM'); t.gs.tick();
+  edit(t, 'Review', rowsOf(t, 'Review').findIndex((r) => r[1] === 'Chen, David') + 2, 6, 'Unexpected absence');
+  t.gs.menuEmail();
+  const body = new URLSearchParams(t.env.dialogs[0].html.match(/href="([^"]+)"/)[1].replace(/&#38;/g, '&').split('?')[1]).get('body');
+  assert.strictEqual(body, 'Aloha,\n\nDate: Mon, Jan 4\n\nPlease turn in your leave form.\n\nMahalo');
+});
+
 test('Casual Schedule makes a casual person expected, and their shift times are used', () => {
   const t = fresh();
   tab(t, 'Casual Schedule').appendRow([new Date('2027-01-04T00:00:00-10:00'), 'Ito, Ken', '10:00 AM', '1:00 PM', 'J-9']);

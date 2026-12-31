@@ -12,6 +12,7 @@
 | Version A data | Never used live. Nothing to migrate. A's tabs can be deleted. |
 | Defaults | Keep 15 early-leave minutes, the 5-hour break threshold and the 5:00 PM report. All three are editable in Settings. |
 | Re-emailing | "Email staff who owe paperwork" includes everyone still marked Needed every time, as a reminder, until Paperwork is set to Received. |
+| Absence date in the staff email | Requested after launch. Staff are grouped by their absence dates: one BCC draft per date, or per set of dates for someone absent more than once. `{dates}` in the Email Message setting becomes, for example, "Mon, Jan 4 and Tue, Jan 5". A message without `{dates}` (set up before this change) gets a "Date:" line after the greeting. |
 
 **Base: Version B** for everything behind the kiosk. It already meets the stated requirements: the office's 15-column directory, no dashboard, a report that runs itself, review dropdowns, one BCC email, early-leave flags, and three employee types. Version A adds the Keonepoko kiosk page and a few ideas, listed below. A cannot be the base because it is built around a 7-column directory and a dashboard, and the user rejected the dashboard.
 
@@ -104,7 +105,7 @@ RECONCILE.md described the directory with Email in column C. The office's real h
 
 ## Testing
 
-`node test/scenarios.js` runs `Code.gs` against a simulated spreadsheet (`test/sim.js`) with sample people only. Results: 23 of 23 pass. That covers all 14 scenarios in RECONCILE.md plus kiosk, email and setup checks. Two tests guard column M: emails survive a sign-in and a new day, and a moved column stops the script. Breaking the code on purpose (break deduction, early-sign-out redirect, duplicate sign-in) makes tests fail, so they do check behavior. The kiosk page was also driven in a browser with a stand-in server: the Sign Out tab, the redirect to Early Sign-Out with ID and initials kept, and the reset to Sign In.
+`node test/scenarios.js` runs `Code.gs` against a simulated spreadsheet (`test/sim.js`) with sample people only. Results: 25 of 25 pass. That covers all 14 scenarios in RECONCILE.md plus kiosk, email and setup checks. Two tests guard column M: emails survive a sign-in and a new day, and a moved column stops the script. Breaking the code on purpose (break deduction, early-sign-out redirect, duplicate sign-in) makes tests fail, so they do check behavior. The kiosk page was also driven in a browser with a stand-in server: the Sign Out tab, the redirect to Early Sign-Out with ID and initials kept, and the reset to Sign In.
 
 **Not yet confirmed in a real Google account:** authorization, the menu, the 10-minute trigger, `onEdit`, dropdowns, the web app opened from a different school account, the Gmail link, and how Sheets displays typed times in K:L.
 

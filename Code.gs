@@ -77,8 +77,8 @@ function setup_() {
       ['Early Leave Minutes', '15', 'Signing out more than this many minutes before End Time is flagged'],
       ['Deduct Break After Hours', '5', 'Shifts this long or longer lose the unpaid break in the person\'s schedule (for example 7:00 to 3:30 scheduled as 8 hours = 30 minutes)'],
       ['Email Subject', 'Absence paperwork needed', 'Subject of the email to staff'],
-      ['Email Message', 'Aloha,\n\nThe office does not have your leave form for a recent absence or early departure. Please turn it in as soon as you can so your leave is recorded correctly.\n\nIf you already sent it, or you were at work and missed signing in, please reply and let me know.\n\nMahalo,\nFront Office',
-        'Goes to everyone at once by BCC, so do not include names or dates']
+      ['Email Message', 'Aloha,\n\nThe office does not have your leave form for your absence or early departure on {dates}. Please turn it in as soon as you can so your leave is recorded correctly.\n\nIf you already sent it, or you were at work and missed signing in, please reply and let me know.\n\nMahalo,\nFront Office',
+        'Goes by BCC to everyone absent on the same date(s), so do not include names. {dates} becomes the date of the absence, for example Tue, Jan 5.']
     ].forEach(function (r) { tab_('Settings').appendRow(r); });
 
     column_('Review', 'Review').setDataValidation(list_(Object.keys(REVIEW).map(function (k) { return REVIEW[k]; })));
@@ -126,33 +126,63 @@ function menuReport() {
   ui.alert(n + (n === 1 ? ' line' : ' lines') + ' added to Review, and today\'s report was emailed.\n\nThe usual report still runs later and adds anything new.');
 }
 
-/** Opens a Gmail draft, from whoever clicked the menu, with everyone who owes paperwork in BCC. */
+/**
+ * Opens Gmail drafts, from whoever clicked the menu, for everyone who owes paperwork.
+ * Everyone in one draft is in BCC and gets the same text, so people are grouped by their
+ * absence dates: one draft per date (or set of dates), with {dates} filled in.
+ */
 function menuEmail() {
-  const ui = SpreadsheetApp.getUi(), s = settings_(), mail = {}, names = [], none = [];
+  const ui = SpreadsheetApp.getUi(), s = settings_(), mail = {}, dates = {}, none = [];
   const people = employees_(true);
   Object.keys(people).forEach(function (n) { mail[n] = people[n].email; });
   const lines = read_('Review');
   const need = lines.filter(function (r) { return r['Paperwork'] === 'Needed'; });
   need.forEach(function (r) {
-    const list = mail[r[NAME]] ? names : none;
-    if (list.indexOf(r[NAME]) < 0) list.push(r[NAME]);
+    const n = r[NAME], day = toDay_(r._v['Date']);
+    if (!mail[n]) { if (none.indexOf(n) < 0) none.push(n); return; }
+    dates[n] = dates[n] || [];
+    if (day && dates[n].indexOf(day) < 0) dates[n].push(day);
   });
   const waiting = lines.filter(function (r) { return r['Issue'] && !r['Review']; }).length;
   const extra = (none.length ? '\n\nNo email on file: ' + none.join('; ') : '') + (waiting ? '\n\nLines not reviewed yet, so not included: ' + waiting : '');
-  if (!names.length) { ui.alert('Nobody to email. No one has Paperwork set to Needed.' + extra); return; }
+  if (!Object.keys(dates).length) { ui.alert('Nobody to email. No one has Paperwork set to Needed.' + extra); return; }
 
-  let links = '';
+  const groups = {}; // 'yyyy-MM-dd,yyyy-MM-dd' -> names
+  Object.keys(dates).sort().forEach(function (n) {
+    const key = dates[n].sort().join(',');
+    (groups[key] = groups[key] || []).push(n);
+  });
+  let html = '';
   const size = 40; // very long links stop working, so big groups are split
-  for (let i = 0; i < names.length; i += size) {
-    const url = 'https://mail.google.com/mail/?view=cm&fs=1&bcc=' + encodeURIComponent(names.slice(i, i + size).map(function (n) { return mail[n]; }).join(',')) +
-      '&su=' + encodeURIComponent(s['Email Subject'] || '') + '&body=' + encodeURIComponent(s['Email Message'] || '');
-    links += '<p><a class="b" target="_blank" href="' + esc_(url) + '">Open draft in Gmail' + (names.length > size ? ' (' + (i / size + 1) + ')' : '') + '</a></p>';
-  }
+  Object.keys(groups).sort().forEach(function (key) {
+    const names = groups[key], when = words_(key ? key.split(',').map(nice_) : ['a recent date']);
+    html += '<h3>' + esc_(when) + '</h3><p>' + esc_(names.join('; ')) + '</p>';
+    for (let i = 0; i < names.length; i += size) {
+      const url = 'https://mail.google.com/mail/?view=cm&fs=1&bcc=' + encodeURIComponent(names.slice(i, i + size).map(function (n) { return mail[n]; }).join(',')) +
+        '&su=' + encodeURIComponent(s['Email Subject'] || '') + '&body=' + encodeURIComponent(message_(s['Email Message'] || '', when));
+      html += '<p><a class="b" target="_blank" href="' + esc_(url) + '">Open draft in Gmail' + (names.length > size ? ' (' + (i / size + 1) + ')' : '') + '</a></p>';
+    }
+  });
   need.forEach(function (r) { if (mail[r[NAME]]) set_('Review', r._row, 'Emailed', date_(today_())); });
+  const count = Object.keys(groups).length;
   ui.showModalDialog(HtmlService.createHtmlOutput(
-    '<style>body{font:15px/1.5 Arial,sans-serif;color:#15292d}.b{display:inline-block;background:#4a0e0e;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none}p{white-space:pre-line}</style>' +
-    '<p>To: ' + esc_(names.join('; ')) + '</p>' + links + '<p>Everyone is in BCC. Check the draft, then press Send.' + esc_(extra) + '</p>').setWidth(480).setHeight(340),
+    '<style>body{font:15px/1.5 Arial,sans-serif;color:#15292d}h3{margin:18px 0 0;color:#4a0e0e}.b{display:inline-block;background:#4a0e0e;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none}p{white-space:pre-line}</style>' +
+    '<p>' + (count === 1 ? 'One draft.' : count + ' drafts, one for each absence date.') + ' Everyone is in BCC. Check each draft, then press Send.' + esc_(extra) + '</p>' + html)
+    .setWidth(520).setHeight(Math.min(600, 220 + count * 110)),
     'Email staff who owe paperwork');
+}
+
+/** Puts the dates into the email text: at {dates}, or as its own line after the greeting. */
+function message_(text, when) {
+  if (text.indexOf('{dates}') > -1) return text.split('{dates}').join(when);
+  const parts = text.split('\n\n');
+  parts.splice(parts.length > 1 ? 1 : 0, 0, 'Date: ' + when);
+  return parts.join('\n\n');
+}
+
+/** ['a', 'b', 'c'] to 'a, b and c'. */
+function words_(items) {
+  return items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
 }
 
 /* ----------------------------------------------------------- office edits */
